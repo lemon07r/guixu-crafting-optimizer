@@ -1,4 +1,4 @@
-# Crafting Optimizer (`crafting.optimizer`)
+# Crafting Optimizer — Smart Fill, Previews & Sourcing / 炼制筹算 — 智能配料与成色寻材 (V1.0.1)
 
 Non-cheating crafting quality-of-life mod for **Guixu: Mortal Realm** (V1.0.1), supporting **Alchemy (炼丹)**, **Artificing (炼器)**, **Talismans (符箓)**, **Arrays (阵法)**, and **Gear Refining (重炼)**.
 
