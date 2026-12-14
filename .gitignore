@@ -1,0 +1,8 @@
+**/bin/
+**/obj/
+dist/
+mod/code/*.dll
+mod/config.json
+*.user
+.vs/
+.DS_Store

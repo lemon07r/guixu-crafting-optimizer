@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/GuixuMortalRealm</GameDir>
+    <GameBin Condition="'$(GameBin)' == '' and Exists('$(GameDir)/data_Xgame_linuxbsd_x86_64/Xgame.dll')">$(GameDir)/data_Xgame_linuxbsd_x86_64/</GameBin>
+    <GameBin Condition="'$(GameBin)' == '' and Exists('$(GameDir)/data_Xgame_windows_x86_64/Xgame.dll')">$(GameDir)/data_Xgame_windows_x86_64/</GameBin>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../mod/src/crafting.optimizer.csproj" />
+    <Reference Include="Xgame"><HintPath>$(GameBin)Xgame.dll</HintPath></Reference>
+    <Reference Include="Xgame.Application"><HintPath>$(GameBin)Xgame.Application.dll</HintPath></Reference>
+    <Reference Include="Xgame.Domain"><HintPath>$(GameBin)Xgame.Domain.dll</HintPath></Reference>
+    <Reference Include="Xgame.Infrastructure"><HintPath>$(GameBin)Xgame.Infrastructure.dll</HintPath></Reference>
+    <Reference Include="Guixu.Stage.Core"><HintPath>$(GameBin)Guixu.Stage.Core.dll</HintPath></Reference>
+    <Reference Include="GodotSharp"><HintPath>$(GameBin)GodotSharp.dll</HintPath></Reference>
+    <Reference Include="0Harmony"><HintPath>$(GameBin)0Harmony.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
