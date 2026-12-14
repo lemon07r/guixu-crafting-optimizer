@@ -6,5 +6,6 @@
   "version": "0.1.0",
   "description": "不修改任何配方、概率、消耗或价格规则，在炼丹、炼器、符箓、阵法与重炼中提供合法的配料优化、成色/词条/地域前缀预览、材料保护与坊市/采集寻材助手。\n\n• 三档优化模式：省灵石（Economy，混阶精准凑品省好料）、均衡（Balanced，成色与成本最优解且不浪费溢出件数）、极品（Quality，冲高成色/符箓威力并避开无意义消耗）。\n• 炼器定向：一键凑齐 >50% 同系副词条保底与 >50% 地域特色前缀。\n• 炼制预览：清晰区分必定结果与随机概率（含元婴匠心升档、灵石节省、断档提示）。\n• 寻材与材料保护：F6 打开设置与珍材保护列表；缺料时一键对比坊市价格库存、采集点产速与路程天数（默认遵守图鉴/见闻迷雾）。\n\nNon-cheating crafting QoL for Alchemy, Artificing, Talismans, Arrays, and Gear Refining. Features Economy/Balanced/Quality auto-fill (including mixed-grade optimization), >50% affix & regional prefix targeting, guaranteed vs. random outcome previews, material protection (F6), and fog-respecting shop/gather sourcing.\n\nGitHub: https://github.com/lemon07r/guixu-crafting-optimizer",
   "gameVersion": "1.0.1",
-  "dependencies": []
+  "dependencies": [],
+  "workshopId": "3856119153"
 }
