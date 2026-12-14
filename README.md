@@ -1,4 +1,4 @@
-# Crafting Optimizer — Smart Fill, Previews & Sourcing / 炼制筹算 — 智能配料与成色寻材 (V1.0.1)
+# Crafting Optimizer / 炼制筹算 — Smart Fill, Previews & Sourcing / 智能配料与成色寻材 (V1.0.1)
 
 Non-cheating crafting quality-of-life mod for **Guixu: Mortal Realm** (V1.0.1), supporting **Alchemy (炼丹)**, **Artificing (炼器)**, **Talismans (符箓)**, **Arrays (阵法)**, and **Gear Refining (重炼)**.
 
@@ -25,5 +25,5 @@ GAME_DIR="$HOME/.local/share/Steam/steamapps/common/GuixuMortalRealm"
 
 ## Companion Mods
 
-- [Smarter Auto Combat (+ Auto-Tame)](https://steamcommunity.com/sharedfiles/filedetails/?id=3850344539)
-- [Clear Choices — Mechanical Transparency & Outcome Previews](https://steamcommunity.com/sharedfiles/filedetails/?id=3852208722)
+- [Smarter Auto Combat & Auto-Chat / 智能自动战斗与自动闲谈](https://steamcommunity.com/sharedfiles/filedetails/?id=3850344539)
+- [Clear Choices / 明示抉择 — Outcome & Mechanic Previews](https://steamcommunity.com/sharedfiles/filedetails/?id=3852208722)
