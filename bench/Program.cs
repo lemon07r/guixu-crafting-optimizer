@@ -73,6 +73,11 @@ internal static class Program
         VerifyProtectionAndRefine(catalog, crafter);
         VerifyPreviewAndCraftInsight(catalog, world, crafter);
         VerifyMaterialSourcing(catalog, world);
+        VerifyCorrectnessRegressions(catalog, world, crafter);
+        VerifyQualityTargetsAndModes(catalog, world, crafter);
+        VerifyRichPreviewAndCompare(catalog, world, crafter);
+        VerifyRecipePlanner(catalog, world, crafter);
+        VerifyEnhancedSourcingAndBasket(catalog, world);
 
         if (_failures > 0)
         {
@@ -293,7 +298,7 @@ internal static class Program
         double sum = plan.QualityOdds.Values.Sum();
         Assert(Math.Abs(sum - 100.0) < 0.1, $"Quality odds sum should be 100%, got {sum:0.##}%");
         string tip = CraftPreviewBuilder.BuildTooltip(plan, OptimizeMode.Balanced, catalog, forge, pillRecipe);
-        Assert(tip.Contains("必定结果") && tip.Contains("随机概率分布"), "Tooltip must clearly separate Guaranteed vs Random");
+        Assert(tip.Contains("筹算方案") && tip.Contains("成色概率"), "Tooltip must clearly separate Proposed Plan vs Quality Odds");
         Console.WriteLine($"  PASS: Odds sum={sum:0.#}%, Guaranteed/Random sections present.");
     }
 
@@ -320,6 +325,166 @@ internal static class Program
         Assert(revealSummary.Items[0].Shops.Count > 0 && revealSummary.ShoppingList.Count > 0,
             "Sourcing should find live shop offers and build shopping list");
         Console.WriteLine($"  PASS: Fog shops={fogSummary.Items[0].Shops.Count}, Reveal shops={revealSummary.Items[0].Shops.Count}, Est={revealSummary.EstimatedTotalStones} stones.");
+    }
+
+    private static void VerifyCorrectnessRegressions(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [8] Correctness Regressions (Protection, Strict Tier, Fragmented Pruning, Compat, No Alt Double-Count) ===");
+        var gearRecipe = catalog.CraftingRecipes.All.AsEnumerable().First(r => r.IsForge && r.CraftDiscipline == "炼器");
+        var forge = catalog.CraftModel.ForgeOf("炼器")!;
+        var gearLines = catalog.CombatModel.Gear ?? GearLinesDefinition.Empty;
+        var mains = forge.MainClassesOf(gearRecipe.ForgeClass, gearLines);
+
+        // 1. Fragmented stock across >2 items in same bucket (pruning must keep enough cumulative stock)
+        var t1Mains = catalog.Items.All.AsEnumerable()
+            .Where(i => i.Tier == 1 && mains.Contains(i.CraftClass) && !ItemTaxonomy.IsWonderMaterial(i))
+            .OrderBy(i => i.BaseValueStones)
+            .Take(4)
+            .ToList();
+        Assert(t1Mains.Count >= 4, "Need >=4 T1 main mats for pruning test");
+        WorldCharacter fragInv = crafter with { Possessions = Array.Empty<ItemStack>() };
+        foreach (var m in t1Mains) fragInv = ItemOperations.Grant(fragInv, m.Id, 2); // 4 items x 2 = 8 pieces (bandMin=6)
+        var fragPlan = CraftOptimizer.Optimize(new OptimizationRequest(
+            world, fragInv, catalog, gearRecipe, Array.Empty<(string, int)>(), 6, OptimizeMode.Economy, TargetTier: 1, ComputeVanillaSavings: false));
+        Assert(fragPlan.CanCraft, "Candidate pruning must retain >2 items per bucket when cumulative stock is needed");
+
+        // 2. Strict output tier when TargetTier < CraftTier (must not bump to T2)
+        var t2Mat = catalog.Items.All.AsEnumerable().First(i => i.Tier == 2 && mains.Contains(i.CraftClass) && !ItemTaxonomy.IsWonderMaterial(i));
+        WorldCharacter tierInv = ItemOperations.Grant(crafter with { Possessions = Array.Empty<ItemStack>() }, t1Mains[0].Id, 12);
+        tierInv = ItemOperations.Grant(tierInv, t2Mat.Id, 12);
+        var strictT1Plan = CraftOptimizer.Optimize(new OptimizationRequest(
+            world, tierInv, catalog, gearRecipe, Array.Empty<(string, int)>(), 6, OptimizeMode.Quality, TargetTier: 1, ComputeVanillaSavings: false));
+        Assert(strictT1Plan.CanCraft && strictT1Plan.ResolvedTier == 1,
+            $"TargetTier=1 must not jump to T2 even in Quality mode (got T{strictT1Plan.ResolvedTier})");
+
+        // 3. Target compatibility check (Incompatible vs AutoSynergy)
+        var spec = gearLines.SpecialtyList.First();
+        string specMatId = spec.Materials.First();
+        string? specBias = forge.BiasOf(catalog.Items.Find(specMatId)!.CraftClass);
+        string otherBias = forge.Bias.Values.First(v => v != specBias);
+        var incompat = CraftOptimizer.CheckTargetCompatibility(catalog, gearRecipe, otherBias, specMatId);
+        Assert(incompat.Kind == TargetCompatKind.Incompatible, $"Expected Incompatible for {spec.Name}+{otherBias}, got {incompat.Kind}");
+        if (!string.IsNullOrEmpty(specBias))
+        {
+            var syn = CraftOptimizer.CheckTargetCompatibility(catalog, gearRecipe, specBias, specMatId);
+            Assert(syn.Kind == TargetCompatKind.AutoSynergy, $"Expected AutoSynergy for {spec.Name}+{specBias}, got {syn.Kind}");
+        }
+
+        // 4. FilterRefineMaterials must return empty (not fallback) when protected blocks fulfillment
+        ModConfig.Current.ProtectedItemIds = new List<string> { t1Mains[0].Id };
+        var refineEmpty = CraftOptimizer.FilterRefineMaterials(
+            ItemOperations.Grant(crafter with { Possessions = Array.Empty<ItemStack>() }, t1Mains[0].Id, 10),
+            catalog, 1, 6, new[] { (t1Mains[0].Id, 6) });
+        Assert(refineEmpty.Count == 0, "FilterRefineMaterials must return empty instead of protected fallback");
+        ModConfig.Current.ProtectedItemIds.Clear();
+
+        // 5. Shopping list must NOT double-count alternative accepted items for a single MissingRequirement
+        ModConfig.Current.RevealUndiscoveredSources = true;
+        var shopItems = catalog.LocationInteriors.SelectMany(i => i.Slots).SelectMany(s => s.ShopStock).Select(e => e.ItemId).Distinct().Take(3).ToList();
+        var altSum = MaterialSourcingService.BuildSummary(world, catalog,
+            new[] { new MissingRequirement("Test", 1, 2, shopItems, false) });
+        int totalShopQty = altSum.ShoppingList.Sum(x => x.Qty);
+        Assert(totalShopQty <= 2, $"Single MissingRequirement(ShortQty=2) with {shopItems.Count} alts must buy <=2 total, got {totalShopQty}");
+        ModConfig.Current.RevealUndiscoveredSources = false;
+
+        Console.WriteLine("  PASS: All 5 regression checks passed.");
+    }
+
+    private static void VerifyQualityTargetsAndModes(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [9] Quality Targets, Orthogonal Frugal, FullTrayReopt, Profit & Batches ===");
+        var gearRecipe = catalog.CraftingRecipes.All.AsEnumerable().First(r => r.IsForge && r.CraftDiscipline == "炼器");
+        var forge = catalog.CraftModel.ForgeOf("炼器")!;
+        var gearLines = catalog.CombatModel.Gear ?? GearLinesDefinition.Empty;
+        var mains = forge.MainClassesOf(gearRecipe.ForgeClass, gearLines);
+        var mainMat = catalog.Items.All.AsEnumerable().First(i => i.Tier == 1 && mains.Contains(i.CraftClass) && !ItemTaxonomy.IsWonderMaterial(i));
+        var rareMat = catalog.Items.All.AsEnumerable().FirstOrDefault(i => i.Tier == 1 && i.Rarity == "rare" && ForgeRules.IsMaterial(i, forge)) ?? mainMat;
+
+        WorldCharacter inv = ItemOperations.Grant(crafter with { Possessions = Array.Empty<ItemStack>() }, mainMat.Id, 24);
+        if (rareMat.Id != mainMat.Id) inv = ItemOperations.Grant(inv, rareMat.Id, 12);
+
+        // Orthogonal frugal caps pieces to bandMin even in Quality mode
+        var (bandMin, _) = forge.BandOf(gearRecipe.ForgeClass);
+        var frugalQual = CraftOptimizer.Optimize(new OptimizationRequest(
+            world, inv, catalog, gearRecipe, Array.Empty<(string, int)>(), 6, OptimizeMode.Quality,
+            TargetTier: 1, Frugal: true, ComputeVanillaSavings: false));
+        Assert(frugalQual.CanCraft && ForgeRules.Pieces(frugalQual.Inputs) == bandMin,
+            $"Frugal=true in Quality mode must cap pieces at bandMin={bandMin}");
+
+        // Quality target: Top >= 90% in Balanced
+        var qtPlan = CraftOptimizer.Optimize(new OptimizationRequest(
+            world, inv, catalog, gearRecipe, Array.Empty<(string, int)>(), 6, OptimizeMode.Balanced,
+            TargetTier: 1, ComputeVanillaSavings: false, MinQualityTarget: 4, MinQualityChancePct: 90));
+        Assert(qtPlan.CanCraft && (qtPlan.TopPct >= 90.0 - 1e-6 || !qtPlan.TargetQualitySatisfied),
+            "Quality target must either achieve >=90% Top or flag TargetQualitySatisfied=false");
+
+        // CompareModes & Profit & MaxBatches
+        var cmp = CraftOptimizer.CompareModes(new OptimizationRequest(
+            world, inv, catalog, gearRecipe, Array.Empty<(string, int)>(), 6, OptimizeMode.Balanced, TargetTier: 1));
+        Assert(cmp.ContainsKey(OptimizeMode.Profit) && cmp[OptimizeMode.Profit].CanCraft, "CompareModes must include Profit mode");
+        Assert(cmp[OptimizeMode.Economy].MaxBatches >= 2, $"Expected >=2 batches with 24 mats, got {cmp[OptimizeMode.Economy].MaxBatches}");
+
+        Console.WriteLine($"  PASS: FrugalQual={ForgeRules.Pieces(frugalQual.Inputs)}p, ProfitNet={cmp[OptimizeMode.Profit].ExpectedNetProfit:0}, Batches={cmp[OptimizeMode.Economy].MaxBatches}.");
+    }
+
+    private static void VerifyRichPreviewAndCompare(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [10] Rich Outcome Preview & Equipped Gear Comparison ===");
+        var gearRecipe = catalog.CraftingRecipes.All.AsEnumerable().First(r => r.IsForge && r.CraftDiscipline == "炼器");
+        var forge = catalog.CraftModel.ForgeOf("炼器")!;
+        var gearLines = catalog.CombatModel.Gear ?? GearLinesDefinition.Empty;
+        var mains = forge.MainClassesOf(gearRecipe.ForgeClass, gearLines);
+        var mainMat = catalog.Items.All.AsEnumerable().First(i => i.Tier == 1 && mains.Contains(i.CraftClass) && !ItemTaxonomy.IsWonderMaterial(i));
+
+        WorldCharacter inv = ItemOperations.Grant(crafter with { Possessions = Array.Empty<ItemStack>() }, mainMat.Id, 12);
+        var req = new OptimizationRequest(world, inv, catalog, gearRecipe, new[] { (mainMat.Id, 6) }, 6, OptimizeMode.Balanced, TargetTier: 1);
+        var placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
+        Assert(placedPlan.CanCraft && !string.IsNullOrEmpty(placedPlan.OutputItemId), "EvaluatePlaced must evaluate placed tray");
+
+        var rich = CraftPreviewBuilder.BuildRichPreview(placedPlan, req);
+        Assert(rich.IsValid && rich.IsGear && rich.GuaranteedStats.Count > 0, "RichPreview must include guaranteed primary stat range");
+        Assert(rich.QualityOdds.Values.Sum() > 99.9, "RichPreview quality odds must sum to 100%");
+
+        Console.WriteLine($"  PASS: RichPreview '{rich.OutputName}', Primary={rich.GuaranteedStats[0].Label} {rich.GuaranteedStats[0].ValueRange}.");
+    }
+
+    private static void VerifyRecipePlanner(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [11] Inventory-Independent Recipe Planner ===");
+        var gearRecipe = catalog.CraftingRecipes.All.AsEnumerable().First(r => r.IsForge && r.CraftDiscipline == "炼器");
+        // Empty inventory! Planner must still recommend recipes using catalog / obtainable sources
+        WorldSnapshot emptyWorld = world with { Characters = world.Characters.Select(c => c.PersonId == world.PlayerPersonId ? crafter with { Possessions = Array.Empty<ItemStack>() } : c).ToArray() };
+        var res = RecipePlannerService.Plan(emptyWorld, catalog, gearRecipe, 6, targetTier: 1, batchCount: 2, scope: PlannerScope.TheoreticalAll);
+        Assert(res.Entries.Count >= 2, $"Planner must generate multiple plans even with empty inventory (got {res.Entries.Count})");
+        Assert(res.Entries.All(e => e.BatchCount == 2 && e.TotalMissingCount > 0 && !e.CanApplyDirectly),
+            "Empty inventory batch=2 plans must report missing counts and CanApplyDirectly=false");
+        var specs = RecipePlannerService.ListExplorableSpecialties(catalog, gearRecipe, null);
+        Assert(specs.Count > 0, "Planner must list explorable regional specialties even when unowned");
+        Console.WriteLine($"  PASS: Generated {res.Entries.Count} plans (batch=2), {specs.Count} explorable regional specialties.");
+    }
+
+    private static void VerifyEnhancedSourcingAndBasket(IContentCatalog catalog, WorldSnapshot world)
+    {
+        Console.WriteLine("\n=== [12] Enhanced Sourcing, Grouped Route, Uses & ShoppingBasket ===");
+        var shopItemId = catalog.LocationInteriors.SelectMany(i => i.Slots).SelectMany(s => s.ShopStock).Select(e => e.ItemId).First();
+        ModConfig.Current.RevealUndiscoveredSources = true;
+        var single = MaterialSourcingService.BuildSingleItemSummary(world, catalog, shopItemId, 3, "cheapest");
+        Assert(single.Items.Count == 1 && !string.IsNullOrEmpty(single.Items[0].Shops[0].LocationName),
+            "Single-item sourcing must include full LocationName");
+        Assert(single.GroupedShopping.Count > 0 && single.GroupedShopping[0].Stops.Count > 0,
+            "GroupedShopping must group by county -> location -> stop");
+
+        ShoppingBasket.Clear();
+        ShoppingBasket.Add(shopItemId, 4, "TestRecipe");
+        var basketSum = ShoppingBasket.BuildSummary(world, catalog, "closest");
+        string checklist = MaterialSourcingService.ExportChecklist(basketSum);
+        Assert(checklist.Contains(UiTextHelper.ItemName(catalog, shopItemId)), "ExportChecklist must include basket item");
+        ShoppingBasket.Clear();
+        ModConfig.Current.RevealUndiscoveredSources = false;
+
+        var uses = MaterialValuer.UsesOf(catalog, shopItemId);
+        Assert(uses != null, "UsesOf must return a MaterialUseSummary");
+        Console.WriteLine($"  PASS: Grouped counties={single.GroupedShopping.Count}, Checklist len={checklist.Length}, Uses={uses!.TotalUses}.");
     }
 
     private static int VerifyAllThreeModsLoader()

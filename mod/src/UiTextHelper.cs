@@ -60,9 +60,60 @@ public static class UiTextHelper
         OptimizeMode.Economy => L("省料", "Economy"),
         OptimizeMode.Balanced => L("均衡", "Balanced"),
         OptimizeMode.Quality => L("极品", "Quality"),
+        OptimizeMode.Profit => L("收益", "Profit"),
         OptimizeMode.Vanilla => L("原版", "Vanilla"),
         _ => mode.ToString()
     };
+
+    public static string ShortModeName(OptimizeMode mode) => mode switch
+    {
+        OptimizeMode.Economy => L("省", "Econ"),
+        OptimizeMode.Balanced => L("衡", "Bal"),
+        OptimizeMode.Quality => L("质", "Qual"),
+        OptimizeMode.Profit => L("利", "Profit"),
+        OptimizeMode.Vanilla => L("原", "Van"),
+        _ => mode.ToString()
+    };
+
+    public static string SortModeName(string? sortMode) => ModConfig.NormalizeSortMode(sortMode) switch
+    {
+        "closest" => L("最近", "Closest"),
+        "fastest" => L("最快", "Fastest"),
+        "easiest" => L("最易", "Easiest"),
+        _ => L("最省", "Cheapest")
+    };
+
+    public static string QualityName(IContentCatalog content, int quality)
+    {
+        if (quality == -1) return L("废品", "Waste");
+        if (quality == 0) return L("不限", "Any");
+        if (quality >= 1 && quality <= 4)
+        {
+            return T(content.ItemQuality.NameOf(quality));
+        }
+        return quality.ToString();
+    }
+
+    public static string StatName(string? stat)
+    {
+        if (string.IsNullOrEmpty(stat)) return string.Empty;
+        return stat switch
+        {
+            "vitality" => L("气血", "Vitality"),
+            "attack" => L("攻击", "Attack"),
+            "spell" => L("道法", "Spell"),
+            "spirit" => L("念力", "Spirit"),
+            "focus" => L("专注", "Focus"),
+            "swiftness" => L("身法", "Swiftness"),
+            "crit" => L("会心", "Crit"),
+            "crit_damage" => L("会伤", "Crit Dmg"),
+            "lifesteal" => L("吸血", "Lifesteal"),
+            "body_defense" => L("护体", "Body Def"),
+            "spell_defense" => L("法抗", "Spell Def"),
+            "status_resist" => L("抗性", "Resist"),
+            _ => stat
+        };
+    }
 
     public sealed class LedgerBuilder
     {

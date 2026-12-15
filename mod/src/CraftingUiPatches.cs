@@ -6,6 +6,8 @@ using Godot;
 using HarmonyLib;
 using Xgame.Application.Contracts;
 using Xgame.Application.Crafting;
+using Xgame.Application.Items;
+using Xgame.Application.World;
 using Xgame.Domain.Content;
 using Xgame.Domain.World;
 using Xgame.GodotPresentation.Navigation;
@@ -22,7 +24,6 @@ internal static class CraftingUiPatches
         public string? TargetStatBias;
         public string? TargetSpecialtyItemId;
         public OptimizationPlan? LastPlan;
-        public string LastPlanKey = "";
     }
 
     internal static readonly RoomState ActiveState = new();
@@ -37,25 +38,38 @@ internal static class CraftingUiPatches
         PatchUtil.SafeFieldRef<BuildingRoomScene, CraftToolChoice?>("_tool");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, bool>? RoomCommissionedRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, bool>("_commissioned");
-    private static readonly AccessTools.FieldRef<BuildingRoomScene, int>? RoomBagTierRef =
-        PatchUtil.SafeFieldRef<BuildingRoomScene, int>("_bagTier");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, string>? RoomForgePickRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, string>("_forgePick");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, HBoxContainer?>? RoomAlchemyFrugalBarRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, HBoxContainer?>("_alchemyFrugalBar");
+    private static readonly AccessTools.FieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>? RoomAlchemyInputsRef =
+        PatchUtil.SafeFieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>("_inputs");
+    private static readonly AccessTools.FieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>? RoomForgeInputsRef =
+        PatchUtil.SafeFieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>("_forgeInputs");
+    private static readonly AccessTools.FieldRef<BuildingRoomScene, string>? RoomPatternRef =
+        PatchUtil.SafeFieldRef<BuildingRoomScene, string>("_pattern");
+
+    private static readonly AccessTools.FieldRef<ItemCodexWindow, ScreenContext>? CodexContextRef =
+        PatchUtil.SafeFieldRef<ItemCodexWindow, ScreenContext>("_context");
+    private static readonly PropertyInfo? CodexCurrentProp =
+        AccessTools.Property(typeof(ItemCodexWindow), "Current");
 
     private static readonly MethodInfo? RoomRequestRefresh = AccessTools.Method(typeof(BuildingRoomScene), "RequestRoomRefresh");
     private static readonly MethodInfo? RoomForgeRequest = AccessTools.Method(typeof(BuildingRoomScene), "ForgeRequest");
     private static readonly MethodInfo? RoomMaterialPool = AccessTools.Method(typeof(BuildingRoomScene), "MaterialPool");
     private static readonly MethodInfo? RoomAlchemyPlaced = AccessTools.Method(typeof(BuildingRoomScene), "AlchemyPlaced");
-    private static readonly MethodInfo? RoomFillAlchemy = AccessTools.Method(typeof(BuildingRoomScene), "FillAlchemy");
-    private static readonly MethodInfo? RoomFillForge = AccessTools.Method(typeof(BuildingRoomScene), "FillForge");
+    private static readonly MethodInfo? RoomHomeUpgradeHere = AccessTools.Method(typeof(BuildingRoomScene), "HomeUpgradeHere");
+    private static readonly MethodInfo? RoomRefineStack = AccessTools.Method(typeof(BuildingRoomScene), "RefineStack");
+    private static readonly MethodInfo? RoomRefineRequest = AccessTools.Method(typeof(BuildingRoomScene), "RefineRequest");
 
     private static readonly AccessTools.FieldRef<CraftingService, IContentCatalog>? CraftingContentRef =
         PatchUtil.SafeFieldRef<CraftingService, IContentCatalog>("content");
 
     [ThreadStatic]
     private static BuildingRoomScene? _activeRoom;
+
+    private static string? _lastHoveredItemId;
+    private static WeakReference<ItemTooltip>? _lastTooltip;
 
     public static void Apply(Harmony harmony)
     {
@@ -84,11 +98,112 @@ internal static class CraftingUiPatches
             typeof(CraftingUiPatches), postfix: nameof(AfterBuildForgeWorkspace));
 
         PatchUtil.TryPatch(harmony,
+            AccessTools.Method(typeof(BuildingRoomScene), "FillForge"),
+            typeof(CraftingUiPatches), prefix: nameof(BeforeFillForge));
+
+        PatchUtil.TryPatch(harmony,
+            AccessTools.Method(typeof(BuildingRoomScene), "FillAlchemy"),
+            typeof(CraftingUiPatches), prefix: nameof(BeforeFillAlchemy));
+
+        PatchUtil.TryPatch(harmony,
             AccessTools.Method(typeof(BuildingRoomScene), "AddForgeNeeds"),
             typeof(CraftingUiPatches), postfix: nameof(AfterAddForgeNeeds));
+
+        PatchUtil.TryPatch(harmony,
+            AccessTools.Method(typeof(BuildingRoomScene), "BuildHomeUpgrade"),
+            typeof(CraftingUiPatches), postfix: nameof(AfterBuildHomeUpgrade));
+
+        PatchUtil.TryPatch(harmony,
+            AccessTools.Method(typeof(BuildingRoomScene), "BuildRefineWorkspace"),
+            typeof(CraftingUiPatches), postfix: nameof(AfterBuildRefineWorkspace));
+
+        PatchUtil.TryPatch(harmony,
+            AccessTools.Method(typeof(BuildingRoomScene), "BuildEngravingWorkspace"),
+            typeof(CraftingUiPatches), postfix: nameof(AfterBuildEngravingWorkspace));
+
+        PatchUtil.TryPatch(harmony,
+            AccessTools.Method(typeof(ItemCodexWindow), "BuildPage"),
+            typeof(CraftingUiPatches), postfix: nameof(AfterCodexBuildPage));
+
+        PatchUtil.TryPatch(harmony,
+            AccessTools.Method(typeof(ItemTooltip), nameof(ItemTooltip.Present)),
+            typeof(CraftingUiPatches), postfix: nameof(AfterTooltipPresent));
     }
 
-    private static OptimizeMode EffectiveMode => ActiveState.ModeOverride ?? ModConfig.Current.Mode;
+    internal static OptimizeMode EffectiveMode => ActiveState.ModeOverride ?? ModConfig.Current.Mode;
+
+    public static string? GetHoveredItemId()
+    {
+        if (string.IsNullOrEmpty(_lastHoveredItemId)) return null;
+        if (_lastTooltip != null && _lastTooltip.TryGetTarget(out ItemTooltip? tip)
+            && GodotObject.IsInstanceValid(tip) && tip.Visible)
+        {
+            return _lastHoveredItemId;
+        }
+        return null;
+    }
+
+    private static OptimizationRequest BuildCraftContext(
+        WorldSnapshot? world,
+        WorldCharacter owner,
+        IContentCatalog content,
+        CraftingRecipeDefinition recipe,
+        IReadOnlyList<(string ItemId, int Quantity)> placed,
+        int maxDistinctSlots,
+        OptimizeMode mode,
+        int targetTier,
+        int toolTier,
+        bool commissioned,
+        string? preferredOutputId,
+        bool frugal,
+        bool computeVanillaSavings,
+        bool forceFullReoptimize = false)
+    {
+        return new OptimizationRequest(
+            World: world,
+            Owner: owner,
+            Content: content,
+            Recipe: recipe,
+            Placed: placed,
+            MaxDistinctSlots: Math.Max(1, maxDistinctSlots),
+            Mode: mode,
+            TargetTier: targetTier,
+            ToolTier: toolTier,
+            Commissioned: commissioned,
+            PreferredOutputId: string.IsNullOrEmpty(preferredOutputId) ? null : preferredOutputId,
+            TargetStatBias: ActiveState.TargetStatBias,
+            TargetSpecialtyItemId: ActiveState.TargetSpecialtyItemId,
+            Frugal: frugal,
+            ComputeVanillaSavings: computeVanillaSavings,
+            MinQualityTarget: ModConfig.Current.MinQualityTarget,
+            MinQualityChancePct: ModConfig.Current.MinQualityChancePct,
+            FullTrayReoptimize: forceFullReoptimize || ModConfig.Current.FullTrayReoptimize,
+            StrictTargets: ModConfig.Current.StrictTargets);
+    }
+
+    private static bool BeforeFillForge(BuildingRoomScene __instance)
+    {
+        if (ModConfig.Current.Enabled && ModConfig.Current.ReplaceVanillaFill && EffectiveMode != OptimizeMode.Vanilla
+            && (ModConfig.Current.FullTrayReoptimize || (!UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift)))
+            && RoomForgeInputsRef != null)
+        {
+            var inputs = RoomForgeInputsRef(__instance);
+            for (int i = 0; i < inputs.Count; i++) inputs[i] = null;
+        }
+        return true;
+    }
+
+    private static bool BeforeFillAlchemy(BuildingRoomScene __instance)
+    {
+        if (ModConfig.Current.Enabled && ModConfig.Current.ReplaceVanillaFill && EffectiveMode != OptimizeMode.Vanilla
+            && (ModConfig.Current.FullTrayReoptimize || (!UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift)))
+            && RoomAlchemyInputsRef != null)
+        {
+            var inputs = RoomAlchemyInputsRef(__instance);
+            for (int i = 0; i < inputs.Count; i++) inputs[i] = null;
+        }
+        return true;
+    }
 
     private static bool BeforeForgeTopUp(
         CraftingService __instance,
@@ -118,10 +233,6 @@ internal static class CraftingUiPatches
             int targetTier = ActiveState.TargetTierOverride > 0
                 ? ActiveState.TargetTierOverride
                 : (requiredTier > 0 ? requiredTier : preferredTier);
-            if (frugal && mode == OptimizeMode.Balanced)
-            {
-                mode = OptimizeMode.Economy;
-            }
 
             string? prefOut = null;
             int toolTier = 0;
@@ -141,29 +252,15 @@ internal static class CraftingUiPatches
                 }
             }
 
-            var req = new OptimizationRequest(
-                World: world,
-                Owner: owner,
-                Content: content,
-                Recipe: recipe,
-                Placed: placed,
-                MaxDistinctSlots: Math.Max(1, slots),
-                Mode: mode,
-                TargetTier: targetTier,
-                ToolTier: toolTier,
-                Commissioned: commissioned,
-                PreferredOutputId: string.IsNullOrEmpty(prefOut) ? null : prefOut,
-                TargetStatBias: ActiveState.TargetStatBias,
-                TargetSpecialtyItemId: ActiveState.TargetSpecialtyItemId,
-                Frugal: frugal,
-                ComputeVanillaSavings: false);
+            bool shiftHeld = !UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift);
+            var req = BuildCraftContext(world, owner, content, recipe, placed, slots, mode, targetTier,
+                toolTier, commissioned, prefOut, frugal, computeVanillaSavings: false, forceFullReoptimize: shiftHeld);
             OptimizationPlan plan = CraftOptimizer.Optimize(req);
+            ActiveState.LastPlan = plan;
 
-            if (plan.CanCraft && plan.Inputs.Count > 0)
-            {
-                __result = plan.Inputs;
-                return false;
-            }
+            // Never fall back to vanilla ForgeTopUp when !plan.CanCraft, as vanilla ignores protection/reserves!
+            __result = (plan.CanCraft && plan.Inputs.Count > 0) ? plan.Inputs : placed;
+            return false;
         }
         catch (Exception ex)
         {
@@ -182,7 +279,7 @@ internal static class CraftingUiPatches
         if (!ModConfig.Current.Enabled || __result.Count == 0) return;
         try
         {
-            if (content.CraftModel.Refine is not GearRefineDefinition rules) return;
+            if (content.CraftModel.Refine is not GearRefineDefinition) return;
             int itemTier = content.Items.Find(stack.ItemId)?.Tier ?? 1;
             int matTier = kind == GearRefineKind.TierUp ? itemTier + 1 : itemTier;
             int needed = __result.Sum(x => x.Quantity);
@@ -202,20 +299,31 @@ internal static class CraftingUiPatches
         if (!ModConfig.Current.Enabled || string.IsNullOrEmpty(__result)) return;
         try
         {
-            if (!ModConfig.Current.IsProtected(__result)) return;
+            bool optionalWonder = GearRefineRules.WonderOptional(kind) && !GearRefineRules.NeedsWonder(kind, stack, target);
+            int curCount = ItemOperations.CountOf(person, __result);
+            if (optionalWonder && ModConfig.Current.ProtectWonders)
+            {
+                __result = string.Empty;
+                return;
+            }
+
+            bool blocked = ModConfig.Current.IsProtected(__result)
+                || curCount <= ModConfig.Current.GetReserveFor(__result);
+
+            if (!blocked) return;
+
             int itemTier = content.Items.Find(stack.ItemId)?.Tier ?? 1;
             int matTier = kind == GearRefineKind.TierUp ? itemTier + 1 : itemTier;
             string? alt = person.Items
-                .Where(s => s.Quantity > ModConfig.Current.ReserveMinStock
-                    && content.Items.Find(s.ItemId) is ItemDefinition d
+                .Where(s => s.Quantity > 0 && content.Items.Find(s.ItemId) is ItemDefinition d
                     && ItemTaxonomy.IsWonderMaterial(d) && d.Tier == matTier && !ModConfig.Current.IsProtected(d.Id))
-                .Select(s => content.Items.Find(s.ItemId)!)
+                .GroupBy(s => s.ItemId, StringComparer.Ordinal)
+                .Where(g => g.Sum(x => x.Quantity) > ModConfig.Current.GetReserveFor(g.Key))
+                .Select(g => content.Items.Find(g.Key)!)
                 .OrderBy(d => MaterialValuer.EffectiveCost(d, 1, content))
                 .FirstOrDefault()?.Id;
-            if (!string.IsNullOrEmpty(alt))
-            {
-                __result = alt;
-            }
+
+            __result = !string.IsNullOrEmpty(alt) ? alt : string.Empty;
         }
         catch { }
     }
@@ -229,18 +337,32 @@ internal static class CraftingUiPatches
             HBoxContainer? bar = RoomAlchemyFrugalBarRef(__instance);
             if (bar == null || !GodotObject.IsInstanceValid(bar)) return;
 
+            UpdateFrugalTooltip(bar);
+
             ScreenContext ctx = RoomContextRef(__instance);
             WorldSnapshot? world = ctx.GetActiveWorld();
             CraftingRecipeDefinition? recipe = RoomRecipeRef(__instance);
             bool showForgeBar = world != null && recipe != null && recipe.IsForge;
 
-            // RoomRegion("tray", true, ...) persists children across refreshes: always toggle visibility and read live state in handlers!
-            Button modeBtn = EnsureToolbarButton(bar, "CraftOptModeBtn", () =>
+            // Direct compact mode chips
+            foreach (OptimizeMode m in new[] { OptimizeMode.Economy, OptimizeMode.Balanced, OptimizeMode.Quality, OptimizeMode.Profit })
             {
-                CycleMode();
-                if (GodotObject.IsInstanceValid(__instance)) RoomRequestRefresh?.Invoke(__instance, null);
-            });
-            modeBtn.Visible = showForgeBar;
+                OptimizeMode capM = m;
+                Button mBtn = EnsureToolbarButton(bar, "CraftOptMode_" + m, () =>
+                {
+                    ActiveState.ModeOverride = capM;
+                    ActiveState.LastPlan = null;
+                    if (GodotObject.IsInstanceValid(__instance)) RoomRequestRefresh?.Invoke(__instance, null);
+                });
+                mBtn.Visible = showForgeBar;
+                if (showForgeBar)
+                {
+                    mBtn.Text = UiTextHelper.ShortModeName(m);
+                    StyleSmallButton(mBtn, EffectiveMode == m);
+                    PatchUtil.SetTooltip(mBtn, UiTextHelper.ModeName(m),
+                        UiTextHelper.L("切换优化策略（与「省料」上限正交叠加）", "Switch optimizer mode (orthogonal to Save Mats)"));
+                }
+            }
 
             Button tierBtn = EnsureToolbarButton(bar, "CraftOptTierBtn", () =>
             {
@@ -255,6 +377,32 @@ internal static class CraftingUiPatches
             });
             tierBtn.Visible = showForgeBar;
 
+            Button prevBtn = EnsureToolbarButton(bar, "CraftOptPreviewBtn", () =>
+            {
+                if (!GodotObject.IsInstanceValid(__instance)) return;
+                ScreenContext c = RoomContextRef(__instance);
+                WorldSnapshot? w = c.GetActiveWorld();
+                CraftingRecipeDefinition? r = RoomRecipeRef(__instance);
+                if (w != null && r != null)
+                {
+                    OpenPreviewFor(__instance, w, c.Content, r, GetAlchemyPlaced(__instance), 6, isAlchemy: true);
+                }
+            });
+            prevBtn.Visible = showForgeBar;
+
+            Button planBtn = EnsureToolbarButton(bar, "CraftOptPlanBtn", () =>
+            {
+                if (!GodotObject.IsInstanceValid(__instance)) return;
+                ScreenContext c = RoomContextRef(__instance);
+                WorldSnapshot? w = c.GetActiveWorld();
+                CraftingRecipeDefinition? r = RoomRecipeRef(__instance);
+                if (w != null && r != null)
+                {
+                    OpenPlannerFor(__instance, w, c.Content, r, 6, isAlchemy: true);
+                }
+            });
+            planBtn.Visible = showForgeBar;
+
             Button srcBtn = EnsureToolbarButton(bar, "CraftOptSourceBtn", () =>
             {
                 if (!GodotObject.IsInstanceValid(__instance)) return;
@@ -263,7 +411,7 @@ internal static class CraftingUiPatches
                 CraftingRecipeDefinition? r = RoomRecipeRef(__instance);
                 if (w != null && r != null)
                 {
-                    OpenSourcingFor(__instance, w, c.Content, r, GetAlchemyPlaced(__instance));
+                    OpenSourcingFor(__instance, w, c.Content, r, GetAlchemyPlaced(__instance), 6);
                 }
             });
             srcBtn.Visible = showForgeBar;
@@ -282,25 +430,27 @@ internal static class CraftingUiPatches
             });
             cfgBtn.Visible = showForgeBar;
 
-            if (!showForgeBar) return;
-
-            modeBtn.Text = UiTextHelper.ModeName(EffectiveMode);
-            PatchUtil.SetTooltip(modeBtn, UiTextHelper.L("筹算模式", "Optimizer Mode"),
-                UiTextHelper.L("点击切换：省料 / 均衡 / 极品 / 原版", "Click to cycle: Economy / Balanced / Quality / Vanilla"));
+            if (!showForgeBar || world == null || recipe == null) return;
 
             tierBtn.Text = ActiveState.TargetTierOverride > 0
                 ? UiTextHelper.TierName(ActiveState.TargetTierOverride)
                 : UiTextHelper.L("自动品", "Auto T");
+            StyleSmallButton(tierBtn, ActiveState.TargetTierOverride > 0);
             PatchUtil.SetTooltip(tierBtn, UiTextHelper.L("目标品阶", "Target Grade"),
-                UiTextHelper.L("切换目标成品品阶（自动或一～五品）", "Cycle target output grade (Auto or T1-T5)"));
+                UiTextHelper.L("切换目标成品品阶（自动或一～五品）", "Cycle target output grade"));
 
-            srcBtn.Text = UiTextHelper.L("寻材", "Source");
-            PatchUtil.SetTooltip(srcBtn, UiTextHelper.L("寻材与缺料清单", "Material Sourcing"),
-                UiTextHelper.L("查看缺料坊市价格、库存、采集点与路程天数", "Compare shop prices, stock, gathering sites & travel days"));
-
+            prevBtn.Text = UiTextHelper.L("预览", "Preview");
+            planBtn.Text = UiTextHelper.L("筹算", "Plan");
+            srcBtn.Text = ShoppingBasket.Count > 0
+                ? UiTextHelper.L($"寻材({ShoppingBasket.Count})", $"Source({ShoppingBasket.Count})")
+                : UiTextHelper.L("寻材", "Source");
             cfgBtn.Text = "F6";
+            PatchUtil.SetTooltip(planBtn, UiTextHelper.L("配方筹算规划", "Optimal Recipe Planner"),
+                UiTextHelper.L("跨库存推演最优配方、对比替代方案与缺料寻材", "Plan optimal recipes beyond current inventory"));
+            PatchUtil.SetTooltip(srcBtn, UiTextHelper.L("寻材与采购清单", "Material Sourcing"),
+                UiTextHelper.L("查看缺料坊市、传送/路程、采集点与采购清单", "View shops, travel/teleport, gather sites & shopping list"));
             PatchUtil.SetTooltip(cfgBtn, UiTextHelper.L("炼制筹算设置", "Optimizer Settings"),
-                UiTextHelper.L("打开设置与珍材保护面板 (F6)", "Open settings & material protection (F6)"));
+                UiTextHelper.L("打开设置、成色目标与珍材保护 (F6)", "Open settings, quality target & material protection (F6)"));
         }
         catch (Exception ex)
         {
@@ -326,14 +476,22 @@ internal static class CraftingUiPatches
             int toolTier = RoomToolRef?.Invoke(__instance)?.Tier ?? 0;
             bool commissioned = RoomCommissionedRef?.Invoke(__instance) ?? false;
 
-            var plan = CraftOptimizer.Optimize(new OptimizationRequest(
-                world, pool, ctx.Content, recipe, placed, 6, EffectiveMode,
-                ActiveState.TargetTierOverride, toolTier, Commissioned: commissioned));
+            var req = BuildCraftContext(world, pool, ctx.Content, recipe, placed, 6, EffectiveMode,
+                ActiveState.TargetTierOverride, toolTier, commissioned, null, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
+            OptimizationPlan plan = CraftOptimizer.Optimize(req);
+            OptimizationPlan placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
 
             ForgeModelDefinition forge = ctx.Content.CraftModel.ForgeOf(recipe.CraftDiscipline) ?? ctx.Content.CraftModel.ForgeRules;
-            string tip = CraftPreviewBuilder.BuildTooltip(plan, EffectiveMode, ctx.Content, forge, recipe);
+            string tip = CraftPreviewBuilder.BuildTooltip(plan, EffectiveMode, ctx.Content, forge, recipe, req, placedPlan);
             Control? press = PatchUtil.FindByName<Control>(actionPanel, "RoomAlchemyPress") ?? actionPanel;
             PatchUtil.SetTooltip(press, UiTextHelper.L("炼制筹算预测", "Crafting Optimizer Preview"), tip);
+
+            Button? prevBtn = PatchUtil.FindByName<Button>(__instance, "CraftOptPreviewBtn");
+            if (prevBtn != null)
+            {
+                prevBtn.Text = CraftPreviewBuilder.BuildPillText(placed.Count > 0 && placedPlan.CanCraft ? placedPlan : plan, EffectiveMode, ctx.Content);
+                PatchUtil.SetTooltip(prevBtn, UiTextHelper.L("炼制结果预览", "Crafting Outcome Preview"), tip);
+            }
         }
         catch { }
     }
@@ -348,6 +506,8 @@ internal static class CraftingUiPatches
             HBoxContainer? topMiddle = ws != null ? PatchUtil.FindByName<HBoxContainer>(ws, "RoomForgeTopMiddle") : null;
             if (ws == null || topMiddle == null) return;
 
+            UpdateFrugalTooltip(ws);
+
             ScreenContext ctx = RoomContextRef(__instance);
             CraftingRecipeDefinition? recipe = RoomWorkRecipeRef(__instance);
             if (recipe == null || !recipe.IsForge) return;
@@ -355,24 +515,29 @@ internal static class CraftingUiPatches
             var placed = Array.Empty<(string ItemId, int Quantity)>();
             int slots = 6;
             string? prefPick = RoomForgePickRef?.Invoke(__instance);
-            if (RoomForgeRequest?.Invoke(__instance, null) is WorkshopCraftRequest req)
+            if (RoomForgeRequest?.Invoke(__instance, null) is WorkshopCraftRequest wreq)
             {
-                placed = req.Inputs.Select(i => (i.ItemId, i.Quantity)).ToArray();
+                placed = wreq.Inputs.Select(i => (i.ItemId, i.Quantity)).ToArray();
             }
 
             WorldCharacter pool = (RoomMaterialPool?.Invoke(__instance, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
             int toolTier = RoomToolRef?.Invoke(__instance)?.Tier ?? 0;
             bool commissioned = RoomCommissionedRef?.Invoke(__instance) ?? false;
 
-            // Compact Optimizer Row inside RoomForgeTopMiddle
-            var modeBtn = MakeSmallButton("CraftOptModeBtn", UiTextHelper.ModeName(EffectiveMode), () =>
+            // Direct mode selector chips
+            foreach (OptimizeMode m in new[] { OptimizeMode.Economy, OptimizeMode.Balanced, OptimizeMode.Quality, OptimizeMode.Profit })
             {
-                CycleMode();
-                RoomRequestRefresh?.Invoke(__instance, null);
-            }, EffectiveMode != OptimizeMode.Vanilla);
-            PatchUtil.SetTooltip(modeBtn, UiTextHelper.L("筹算模式", "Optimizer Mode"),
-                UiTextHelper.L("点击切换：省料 / 均衡 / 极品 / 原版", "Cycle: Economy / Balanced / Quality / Vanilla"));
-            topMiddle.AddChild(modeBtn);
+                OptimizeMode capM = m;
+                var mBtn = MakeSmallButton("CraftOptMode_" + m, UiTextHelper.ShortModeName(m), () =>
+                {
+                    ActiveState.ModeOverride = capM;
+                    ActiveState.LastPlan = null;
+                    RoomRequestRefresh?.Invoke(__instance, null);
+                }, EffectiveMode == m);
+                PatchUtil.SetTooltip(mBtn, UiTextHelper.ModeName(m),
+                    UiTextHelper.L("切换优化策略（与「省料」正交叠加）", "Switch optimizer mode (orthogonal to Save Mats)"));
+                topMiddle.AddChild(mBtn);
+            }
 
             var tierBtn = MakeSmallButton("CraftOptTierBtn",
                 ActiveState.TargetTierOverride > 0 ? UiTextHelper.TierName(ActiveState.TargetTierOverride) : UiTextHelper.L("自动品", "Auto T"),
@@ -385,13 +550,12 @@ internal static class CraftingUiPatches
                 UiTextHelper.L("切换目标成品品阶（自动或一～五品）", "Cycle target output grade"));
             topMiddle.AddChild(tierBtn);
 
-            // Stat Bias & Regional Specialty buttons for Artificing gear
             ForgeModelDefinition forge = ctx.Content.CraftModel.ForgeOf(recipe.CraftDiscipline) ?? ctx.Content.CraftModel.ForgeRules;
             if (recipe.CraftDiscipline == "炼器")
             {
                 string statLabel = string.IsNullOrEmpty(ActiveState.TargetStatBias)
                     ? UiTextHelper.L("副词:自动", "Affix:Auto")
-                    : UiTextHelper.L("副:", "Aff:") + CraftPreviewBuilder.StatLabel(ActiveState.TargetStatBias);
+                    : UiTextHelper.L("副:", "Aff:") + UiTextHelper.StatName(ActiveState.TargetStatBias);
                 var statBtn = MakeSmallButton("CraftOptStatBtn", statLabel, () =>
                 {
                     CycleStatBias(forge);
@@ -402,7 +566,7 @@ internal static class CraftingUiPatches
                 topMiddle.AddChild(statBtn);
 
                 string specLabel = string.IsNullOrEmpty(ActiveState.TargetSpecialtyItemId)
-                    ? UiTextHelper.L("前缀:无", "Region:None")
+                    ? UiTextHelper.L("前缀:无", "Reg:None")
                     : UiTextHelper.L("前缀:", "Reg:") + UiTextHelper.T(GearSpecialtyRules.OfMaterial(ctx.Content.CombatModel.Gear ?? GearLinesDefinition.Empty, ActiveState.TargetSpecialtyItemId)?.Origin ?? "特产");
                 var specBtn = MakeSmallButton("CraftOptSpecBtn", specLabel, () =>
                 {
@@ -410,37 +574,45 @@ internal static class CraftingUiPatches
                     RoomRequestRefresh?.Invoke(__instance, null);
                 }, !string.IsNullOrEmpty(ActiveState.TargetSpecialtyItemId));
                 PatchUtil.SetTooltip(specBtn, UiTextHelper.L("定向地域前缀 (>50%)", "Target Regional Prefix (>50%)"),
-                    UiTextHelper.L("切换背包已有地域特产材料，自动凑齐 >50% 必出地域前缀", "Cycle owned regional specialty materials (>50% guaranteed prefix)"));
+                    UiTextHelper.L("切换背包已有地域特产材料（可在「筹算」中探索未拥有产区）", "Cycle owned regional specialty materials (explore all in Plan)"));
                 topMiddle.AddChild(specBtn);
             }
 
             if (ModConfig.Current.ShowPreviews)
             {
-                var plan = CraftOptimizer.Optimize(new OptimizationRequest(
-                    world, pool, ctx.Content, recipe, placed, slots, EffectiveMode,
-                    ActiveState.TargetTierOverride, toolTier, Commissioned: commissioned,
-                    PreferredOutputId: string.IsNullOrEmpty(prefPick) ? null : prefPick,
-                    TargetStatBias: ActiveState.TargetStatBias,
-                    TargetSpecialtyItemId: ActiveState.TargetSpecialtyItemId));
+                var req = BuildCraftContext(world, pool, ctx.Content, recipe, placed, slots, EffectiveMode,
+                    ActiveState.TargetTierOverride, toolTier, commissioned, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
+                OptimizationPlan plan = CraftOptimizer.Optimize(req);
+                OptimizationPlan placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
 
-                var pillBtn = MakeSmallButton("CraftOptPillBtn", CraftPreviewBuilder.BuildPillText(plan, EffectiveMode, ctx.Content), () =>
+                string pillTxt = CraftPreviewBuilder.BuildPillText(placed.Length > 0 && placedPlan.CanCraft ? placedPlan : plan, EffectiveMode, ctx.Content);
+                var pillBtn = MakeSmallButton("CraftOptPillBtn", pillTxt, () =>
                 {
-                    OpenSourcingFor(__instance, world, ctx.Content, recipe, placed);
+                    OpenPreviewFor(__instance, world, ctx.Content, recipe, placed, slots, isAlchemy: false);
                 }, plan.CanCraft && plan.VanillaBaseCost > plan.TotalBaseCost);
                 PatchUtil.SetTooltip(pillBtn, UiTextHelper.L("炼制筹算预测", "Crafting Optimizer Preview"),
-                    CraftPreviewBuilder.BuildTooltip(plan, EffectiveMode, ctx.Content, forge, recipe));
+                    CraftPreviewBuilder.BuildTooltip(plan, EffectiveMode, ctx.Content, forge, recipe, req, placedPlan));
                 topMiddle.AddChild(pillBtn);
             }
-            else
+
+            var planBtn = MakeSmallButton("CraftOptPlanBtn", UiTextHelper.L("筹算", "Plan"), () =>
             {
-                var srcBtn = MakeSmallButton("CraftOptSourceBtn", UiTextHelper.L("寻材", "Source"), () =>
-                {
-                    OpenSourcingFor(__instance, world, ctx.Content, recipe, placed);
-                });
-                PatchUtil.SetTooltip(srcBtn, UiTextHelper.L("寻材与缺料清单", "Material Sourcing"),
-                    UiTextHelper.L("查看坊市价格、库存与采集点", "Compare shop prices, stock & gathering sites"));
-                topMiddle.AddChild(srcBtn);
-            }
+                OpenPlannerFor(__instance, world, ctx.Content, recipe, slots, isAlchemy: false);
+            });
+            PatchUtil.SetTooltip(planBtn, UiTextHelper.L("配方筹算规划", "Optimal Recipe Planner"),
+                UiTextHelper.L("跨库存推演最优配方、对比替代方案与缺料寻材", "Plan optimal recipes beyond current inventory"));
+            topMiddle.AddChild(planBtn);
+
+            string srcLabel = ShoppingBasket.Count > 0
+                ? UiTextHelper.L($"寻材({ShoppingBasket.Count})", $"Source({ShoppingBasket.Count})")
+                : UiTextHelper.L("寻材", "Source");
+            var srcBtn = MakeSmallButton("CraftOptSourceBtn", srcLabel, () =>
+            {
+                OpenSourcingFor(__instance, world, ctx.Content, recipe, placed, slots);
+            });
+            PatchUtil.SetTooltip(srcBtn, UiTextHelper.L("寻材与采购清单", "Material Sourcing"),
+                UiTextHelper.L("查看坊市、传送/路程、采集点与采购清单", "View shops, travel/teleport, gather sites & shopping list"));
+            topMiddle.AddChild(srcBtn);
         }
         catch (Exception ex)
         {
@@ -455,15 +627,312 @@ internal static class CraftingUiPatches
         {
             if (PatchUtil.FindByName<Button>(footer, "CraftOptNeedsSourceBtn") != null) return;
             ScreenContext ctx = RoomContextRef(__instance);
-            var btn = MakeSmallButton("CraftOptNeedsSourceBtn", UiTextHelper.L("筹算寻材", "Opt Source"), () =>
+            var row = new HBoxContainer();
+            row.AddThemeConstantOverride("separation", 6);
+            footer.AddChild(row);
+
+            var srcBtn = MakeSmallButton("CraftOptNeedsSourceBtn", UiTextHelper.L("筹算寻材", "Opt Source"), () =>
             {
-                OpenSourcingFor(__instance, world, ctx.Content, recipe, Array.Empty<(string, int)>());
+                OpenSourcingFor(__instance, world, ctx.Content, recipe, Array.Empty<(string, int)>(), 6);
             });
-            PatchUtil.SetTooltip(btn, UiTextHelper.L("寻材与缺料清单", "Material Sourcing"),
+            PatchUtil.SetTooltip(srcBtn, UiTextHelper.L("寻材与缺料清单", "Material Sourcing"),
                 UiTextHelper.L("查看缺料坊市价格、库存、采集点与路程天数", "Compare shop prices, stock, gathering sites & travel days"));
-            footer.AddChild(btn);
+            row.AddChild(srcBtn);
+
+            var planBtn = MakeSmallButton("CraftOptNeedsPlanBtn", UiTextHelper.L("配方筹算", "Plan Recipe"), () =>
+            {
+                OpenPlannerFor(__instance, world, ctx.Content, recipe, 6, isAlchemy: false);
+            });
+            PatchUtil.SetTooltip(planBtn, UiTextHelper.L("配方筹算规划", "Optimal Recipe Planner"),
+                UiTextHelper.L("跨库存推演最优配方、查看所需材料与缺料成本", "Plan optimal recipes beyond current inventory"));
+            row.AddChild(planBtn);
         }
         catch { }
+    }
+
+    private static void AfterBuildHomeUpgrade(BuildingRoomScene __instance, WorldSnapshot world)
+    {
+        if (!ModConfig.Current.Enabled || RoomContextRef == null || RoomHomeUpgradeHere == null) return;
+        try
+        {
+            GridContainer? matGrid = PatchUtil.FindByName<GridContainer>(__instance, "RoomUpgradeMaterials");
+            if (matGrid == null || matGrid.GetParent() is not Control parent) return;
+            if (PatchUtil.FindByName<Button>(parent, "CraftOptUpgradeSourceBtn") != null) return;
+
+            var tup = RoomHomeUpgradeHere.Invoke(__instance, new object[] { world });
+            if (tup == null) return;
+            // Tuple<(string, HomeUpgradeCheck)?>
+            var tupleVal = ((string Site, HomeUpgradeCheck Check)?)tup;
+            if (!tupleVal.HasValue) return;
+            HomeUpgradeCheck check = tupleVal.Value.Check;
+            if (check.AtMax || check.Needs.Count == 0) return;
+
+            ScreenContext ctx = RoomContextRef(__instance);
+            var btn = MakeSmallButton("CraftOptUpgradeSourceBtn", UiTextHelper.L("寻升级材料", "Source Upgrade Mats"), () =>
+            {
+                var levels = ctx.Content.CraftModel.HomeUpgrade?.Find(check.BlockId)?.Levels;
+                var mats = (levels != null && levels.Count > 0 && check.Level < levels.Count)
+                    ? levels[check.Level].Materials
+                    : null;
+
+                var reqs = new List<MissingRequirement>();
+                for (int i = 0; i < check.Needs.Count; i++)
+                {
+                    HomeUpgradeNeed need = check.Needs[i];
+                    int shortQty = Math.Max(0, need.Need - need.Have);
+                    if (shortQty <= 0) continue;
+
+                    IReadOnlyList<string> accepted;
+                    int tier = 0;
+                    if (mats != null && i < mats.Count)
+                    {
+                        accepted = !string.IsNullOrEmpty(mats[i].ItemId)
+                            ? new[] { mats[i].ItemId }
+                            : MaterialWhereabouts.ClassItems(ctx.Content, mats[i].ClassId, mats[i].Tier);
+                        tier = mats[i].Tier;
+                    }
+                    else if (!string.IsNullOrEmpty(need.IconItemId))
+                    {
+                        accepted = new[] { need.IconItemId };
+                    }
+                    else
+                    {
+                        accepted = Array.Empty<string>();
+                    }
+                    if (accepted.Count > 0)
+                    {
+                        reqs.Add(new MissingRequirement(need.Name, tier, shortQty, accepted, false));
+                    }
+                }
+
+                var extra = reqs.Count == 0
+                    ? check.Needs.Select(n => n.IconItemId).Where(id => !string.IsNullOrEmpty(id)).ToList()
+                    : null;
+                var sum = MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, ModConfig.Current.SourcingSortMode);
+                SourcingModal.Show(__instance, world, ctx.Content, sum, null,
+                    s => MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, s));
+            });
+
+            int idx = matGrid.GetIndex();
+            parent.AddChild(btn);
+            parent.MoveChild(btn, idx + 1);
+        }
+        catch { }
+    }
+
+    private static void AfterBuildRefineWorkspace(BuildingRoomScene __instance, WorldSnapshot world)
+    {
+        if (!ModConfig.Current.Enabled || RoomContextRef == null) return;
+        try
+        {
+            VBoxContainer? ws = PatchUtil.FindByName<VBoxContainer>(__instance, "RoomRefineWorkspace");
+            Button? fillBtn = ws != null ? PatchUtil.FindByName<Button>(ws, "RoomRefineFill") : null;
+            if (ws == null || fillBtn == null || fillBtn.GetParent() is not HBoxContainer topBar) return;
+            if (PatchUtil.FindByName<Button>(topBar, "CraftOptRefineSourceBtn") != null) return;
+
+            ScreenContext ctx = RoomContextRef(__instance);
+            var btn = MakeSmallButton("CraftOptRefineSourceBtn", UiTextHelper.L("寻材", "Source"), () =>
+            {
+                var stack = RoomRefineStack?.Invoke(__instance, new object[] { world }) as ItemStack;
+                var reqObj = RoomRefineRequest?.Invoke(__instance, null) as GearRefineRequest;
+                if (stack == null || reqObj == null) return;
+
+                var preview = GearRefineService.Preview(world, ctx.Content, world.PlayerPersonId, reqObj);
+                var reqs = new List<MissingRequirement>();
+                int matTier = preview.MaterialTier;
+                var matIds = ctx.Content.Items.All
+                    .Where(d => d.Tier == matTier && d.Rarity != "wonder" && ForgeRules.IsMaterial(d, ctx.Content.CraftModel.ForgeRules))
+                    .Select(d => d.Id).Take(6).ToList();
+                int placedQty = reqObj.Materials.Sum(m => m.Quantity);
+                if (preview.Pieces > placedQty && matIds.Count > 0)
+                {
+                    reqs.Add(new MissingRequirement(UiTextHelper.L("炼器料", "Refine Mat"), matTier, preview.Pieces - placedQty, matIds, false));
+                }
+                if (preview.NeedsWonder && string.IsNullOrEmpty(reqObj.WonderItemId))
+                {
+                    var wIds = ctx.Content.Items.All
+                        .Where(d => d.Tier == matTier && ItemTaxonomy.IsWonderMaterial(d))
+                        .Select(d => d.Id).Take(6).ToList();
+                    if (wIds.Count > 0)
+                    {
+                        reqs.Add(new MissingRequirement(UiTextHelper.L("天材地宝", "Wonder"), matTier, 1, wIds, false));
+                    }
+                }
+                var extra = reqs.Count == 0 ? matIds : null;
+                var sum = MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, ModConfig.Current.SourcingSortMode);
+                SourcingModal.Show(__instance, world, ctx.Content, sum, null,
+                    s => MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, s));
+            });
+
+            int idx = fillBtn.GetIndex();
+            topBar.AddChild(btn);
+            topBar.MoveChild(btn, idx);
+        }
+        catch { }
+    }
+
+    private static void AfterBuildEngravingWorkspace(BuildingRoomScene __instance, WorldSnapshot world, ItemStack? equipment)
+    {
+        if (!ModConfig.Current.Enabled || RoomContextRef == null || equipment == null) return;
+        try
+        {
+            VBoxContainer? ws = PatchUtil.FindByName<VBoxContainer>(__instance, "RoomEngravingWorkspace");
+            Button? grindBtn = ws != null ? PatchUtil.FindByName<Button>(ws, "RoomEngraveGrind") : null;
+            if (ws == null || grindBtn == null || grindBtn.GetParent() is not HBoxContainer topBar) return;
+            if (PatchUtil.FindByName<Button>(topBar, "CraftOptEngraveSourceBtn") != null) return;
+
+            ScreenContext ctx = RoomContextRef(__instance);
+            var btn = MakeSmallButton("CraftOptEngraveSourceBtn", UiTextHelper.L("寻材", "Source"), () =>
+            {
+                int tier = EngravingRules.MaxTierFor(equipment, ctx.Content.Items);
+                var costs = ctx.Content.Engravings.CostFor(tier);
+                WorldCharacter pool = (RoomMaterialPool?.Invoke(__instance, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
+                var reqs = new List<MissingRequirement>();
+                foreach (var c in costs)
+                {
+                    int have = ItemOperations.CountOf(pool, c.ItemId);
+                    int shortQ = Math.Max(0, c.Quantity - have);
+                    if (shortQ > 0)
+                    {
+                        reqs.Add(new MissingRequirement(UiTextHelper.ItemName(ctx.Content, c.ItemId), tier, shortQ, new[] { c.ItemId }, false));
+                    }
+                }
+                var extra = reqs.Count == 0 ? costs.Select(c => c.ItemId).ToList() : null;
+                var sum = MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, ModConfig.Current.SourcingSortMode);
+                SourcingModal.Show(__instance, world, ctx.Content, sum, null,
+                    s => MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, s));
+            });
+
+            int idx = grindBtn.GetIndex();
+            topBar.AddChild(btn);
+            topBar.MoveChild(btn, idx);
+        }
+        catch { }
+    }
+
+    private static void AfterCodexBuildPage(ItemCodexWindow __instance, ref Control __result)
+    {
+        if (!ModConfig.Current.Enabled || CodexContextRef == null) return;
+        try
+        {
+            Button? watchBtn = PatchUtil.FindByName<Button>(__result, "CodexWatch");
+            if (watchBtn == null || watchBtn.GetParent() is not Control parent) return;
+            if (PatchUtil.FindByName<Button>(parent, "CodexOptSourceBtn") != null) return;
+
+            var srcBtn = new Button
+            {
+                Name = "CodexOptSourceBtn",
+                Text = UiTextHelper.L("寻材", "Source"),
+                FocusMode = Control.FocusModeEnum.None,
+                CustomMinimumSize = new Vector2(96f, 44f)
+            };
+            UiType.Apply(srcBtn, UiType.Tier.Body);
+            InkSkin.VenueButton(srcBtn);
+            srcBtn.Pressed += () =>
+            {
+                string? itemId = CodexCurrentProp?.GetValue(__instance) as string;
+                if (string.IsNullOrEmpty(itemId)) return;
+                ScreenContext ctx = CodexContextRef(__instance);
+                WorldSnapshot? w = ctx.GetActiveWorld();
+                if (w == null) return;
+                var sum = MaterialSourcingService.BuildSingleItemSummary(w, ctx.Content, itemId, 0, ModConfig.Current.SourcingSortMode);
+                SourcingModal.Show(__instance, w, ctx.Content, sum, null,
+                    s => MaterialSourcingService.BuildSingleItemSummary(w, ctx.Content, itemId, 0, s));
+            };
+            parent.AddChild(srcBtn);
+        }
+        catch { }
+    }
+
+    private static void AfterTooltipPresent(ItemTooltip __instance, string internalId)
+    {
+        if (!string.IsNullOrEmpty(internalId))
+        {
+            _lastHoveredItemId = internalId;
+            _lastTooltip = new WeakReference<ItemTooltip>(__instance);
+        }
+    }
+
+    private static void OpenPreviewFor(
+        BuildingRoomScene room,
+        WorldSnapshot world,
+        IContentCatalog content,
+        CraftingRecipeDefinition recipe,
+        IReadOnlyList<(string ItemId, int Quantity)> placed,
+        int slots,
+        bool isAlchemy)
+    {
+        WorldCharacter pool = (RoomMaterialPool?.Invoke(room, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
+        int toolTier = RoomToolRef?.Invoke(room)?.Tier ?? 0;
+        bool commissioned = RoomCommissionedRef?.Invoke(room) ?? false;
+        string? prefPick = RoomForgePickRef?.Invoke(room);
+
+        var req = BuildCraftContext(world, pool, content, recipe, placed, slots, EffectiveMode,
+            ActiveState.TargetTierOverride, toolTier, commissioned, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
+
+        OptimizationPlan placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
+        OptimizationPlan proposedPlan = CraftOptimizer.Optimize(req);
+        var comparison = CraftOptimizer.CompareModes(req);
+
+        PreviewModal.Show(room, req, placedPlan, proposedPlan, comparison, (chosenMode, fillNow) =>
+        {
+            ActiveState.ModeOverride = chosenMode;
+            ActiveState.LastPlan = null;
+            if (fillNow)
+            {
+                var applyPlan = CraftOptimizer.Optimize(req with { Mode = chosenMode, FullTrayReoptimize = true });
+                if (applyPlan.CanCraft)
+                {
+                    ApplyPlanToRoom(room, applyPlan, isAlchemy);
+                }
+            }
+            if (GodotObject.IsInstanceValid(room)) RoomRequestRefresh?.Invoke(room, null);
+        });
+    }
+
+    private static void OpenPlannerFor(
+        BuildingRoomScene room,
+        WorldSnapshot world,
+        IContentCatalog content,
+        CraftingRecipeDefinition recipe,
+        int slots,
+        bool isAlchemy)
+    {
+        int toolTier = RoomToolRef?.Invoke(room)?.Tier ?? 1;
+        bool commissioned = RoomCommissionedRef?.Invoke(room) ?? false;
+        string? prefPick = RoomForgePickRef?.Invoke(room);
+
+        PlannerModal.Show(room, world, content, recipe, slots, ActiveState.TargetTierOverride,
+            toolTier, commissioned, prefPick, plan =>
+            {
+                ApplyPlanToRoom(room, plan, isAlchemy);
+                if (GodotObject.IsInstanceValid(room)) RoomRequestRefresh?.Invoke(room, null);
+            });
+    }
+
+    private static void ApplyPlanToRoom(BuildingRoomScene room, OptimizationPlan plan, bool isAlchemy)
+    {
+        var listRef = isAlchemy ? RoomAlchemyInputsRef : RoomForgeInputsRef;
+        if (listRef == null) return;
+        List<(string ItemId, int Quantity)?> inputs = listRef(room);
+        for (int i = 0; i < inputs.Count; i++)
+        {
+            inputs[i] = null;
+        }
+        int idx = 0;
+        foreach (var (itemId, qty) in plan.Inputs)
+        {
+            if (qty <= 0) continue;
+            if (idx < inputs.Count)
+            {
+                inputs[idx++] = (itemId, qty);
+            }
+            else
+            {
+                inputs.Add((itemId, qty));
+                idx++;
+            }
+        }
     }
 
     private static void OpenSourcingFor(
@@ -471,13 +940,17 @@ internal static class CraftingUiPatches
         WorldSnapshot world,
         IContentCatalog content,
         CraftingRecipeDefinition recipe,
-        IReadOnlyList<(string ItemId, int Quantity)> placed)
+        IReadOnlyList<(string ItemId, int Quantity)> placed,
+        int slots)
     {
         WorldCharacter pool = (RoomMaterialPool?.Invoke(room, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
-        var plan = CraftOptimizer.Optimize(new OptimizationRequest(
-            world, pool, content, recipe, placed, 6, EffectiveMode, ActiveState.TargetTierOverride,
-            TargetStatBias: ActiveState.TargetStatBias, TargetSpecialtyItemId: ActiveState.TargetSpecialtyItemId,
-            ComputeVanillaSavings: false));
+        int toolTier = RoomToolRef?.Invoke(room)?.Tier ?? 0;
+        bool commissioned = RoomCommissionedRef?.Invoke(room) ?? false;
+        string? prefPick = RoomForgePickRef?.Invoke(room);
+
+        var req = BuildCraftContext(world, pool, content, recipe, placed, slots, EffectiveMode,
+            ActiveState.TargetTierOverride, toolTier, commissioned, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: false);
+        var plan = CraftOptimizer.Optimize(req);
 
         var extra = new List<string>();
         if (plan.Missing.Count == 0 && placed.Count > 0)
@@ -486,7 +959,6 @@ internal static class CraftingUiPatches
         }
         else if (plan.Missing.Count == 0)
         {
-            // Show top owned/relevant materials for recipe
             var forge = content.CraftModel.ForgeOf(recipe.CraftDiscipline) ?? content.CraftModel.ForgeRules;
             var kind = forge.KindOf(recipe.ForgeClass);
             if (kind != null && kind.SlotList.Count > 0)
@@ -495,14 +967,25 @@ internal static class CraftingUiPatches
             }
         }
 
-        SourcingSummary summary = MaterialSourcingService.BuildSummary(world, content, plan.Missing, extra);
+        SourcingSummary summary = MaterialSourcingService.BuildSummary(world, content, plan.Missing, extra, ModConfig.Current.SourcingSortMode);
         SourcingModal.Show(room, world, content, summary, () =>
         {
             if (GodotObject.IsInstanceValid(room))
             {
                 RoomRequestRefresh?.Invoke(room, null);
             }
-        });
+        }, sort => MaterialSourcingService.BuildSummary(world, content, plan.Missing, extra, sort));
+    }
+
+    private static void UpdateFrugalTooltip(Control root)
+    {
+        Button? frugalBtn = PatchUtil.FindByName<Button>(root, "RoomFrugalFill");
+        if (frugalBtn != null && GodotObject.IsInstanceValid(frugalBtn))
+        {
+            frugalBtn.TooltipText = UiTextHelper.L(
+                "勾上后，一键放入只放起炼最少件数，正交叠加于「省/衡/质/利」策略之上。",
+                "When checked, auto-fill caps ingredients to minimum required pieces (orthogonal to Econ/Bal/Qual/Profit modes).");
+        }
     }
 
     private static IReadOnlyList<(string ItemId, int Quantity)> GetAlchemyPlaced(BuildingRoomScene room)
@@ -523,6 +1006,11 @@ internal static class CraftingUiPatches
         return btn;
     }
 
+    private static void StyleSmallButton(Button btn, bool golden)
+    {
+        if (golden) InkSkin.Golden(btn); else InkSkin.VenueButton(btn);
+    }
+
     private static Button MakeSmallButton(string name, string text, Action onPressed, bool golden = false)
     {
         var btn = new Button
@@ -533,22 +1021,9 @@ internal static class CraftingUiPatches
             CustomMinimumSize = new Vector2(0f, 28f)
         };
         UiType.Apply(btn, UiType.Tier.Micro);
-        if (golden) InkSkin.Golden(btn); else InkSkin.VenueButton(btn);
+        StyleSmallButton(btn, golden);
         btn.Pressed += onPressed;
         return btn;
-    }
-
-    private static void CycleMode()
-    {
-        OptimizeMode cur = EffectiveMode;
-        ActiveState.ModeOverride = cur switch
-        {
-            OptimizeMode.Economy => OptimizeMode.Balanced,
-            OptimizeMode.Balanced => OptimizeMode.Quality,
-            OptimizeMode.Quality => OptimizeMode.Vanilla,
-            _ => OptimizeMode.Economy
-        };
-        ActiveState.LastPlan = null;
     }
 
     private static void CycleTier(int craftTier)

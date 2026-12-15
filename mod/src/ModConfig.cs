@@ -11,6 +11,7 @@ public enum OptimizeMode
     Economy,
     Balanced,
     Quality,
+    Profit,
     Vanilla
 }
 
@@ -38,6 +39,18 @@ public sealed class ModConfig
     public bool RevealUndiscoveredSources { get; set; } = false;
     public bool ShowPreviews { get; set; } = true;
 
+    // v2.0.0 settings (backwards compatible)
+    public int MinQualityTarget { get; set; } = 0; // 0 = any, 1=Low, 2=Mid, 3=High, 4=Top
+    public int MinQualityChancePct { get; set; } = 100; // 1..100
+    public bool FullTrayReoptimize { get; set; } = false;
+    public bool StrictTargets { get; set; } = false;
+    public string SourcingSortMode { get; set; } = "cheapest"; // cheapest, closest, fastest, easiest
+    public Dictionary<string, int> PerItemReserves { get; set; } = new(StringComparer.Ordinal);
+    public bool ShowProfitEstimate { get; set; } = true;
+    public bool ShowMaterialUses { get; set; } = true;
+    public bool ShowPlacedPreviewCard { get; set; } = true;
+    public bool EnableHoveredItemSourceHotkey { get; set; } = true;
+
     public static ModConfig Load(string modRoot)
     {
         ConfigPath = Path.Combine(modRoot, "config.json");
@@ -50,7 +63,13 @@ public sealed class ModConfig
                 if (loaded != null)
                 {
                     loaded.ProtectedItemIds ??= new List<string>();
+                    loaded.PerItemReserves = loaded.PerItemReserves != null
+                        ? new Dictionary<string, int>(loaded.PerItemReserves, StringComparer.Ordinal)
+                        : new Dictionary<string, int>(StringComparer.Ordinal);
                     loaded.ReserveMinStock = Math.Clamp(loaded.ReserveMinStock, 0, 99);
+                    loaded.MinQualityTarget = Math.Clamp(loaded.MinQualityTarget, 0, 4);
+                    loaded.MinQualityChancePct = Math.Clamp(loaded.MinQualityChancePct, 1, 100);
+                    loaded.SourcingSortMode = NormalizeSortMode(loaded.SourcingSortMode);
                     Current = loaded;
                     return Current;
                 }
@@ -62,6 +81,38 @@ public sealed class ModConfig
         }
         Current = new ModConfig();
         return Current;
+    }
+
+    public static string NormalizeSortMode(string? mode) => mode?.Trim().ToLowerInvariant() switch
+    {
+        "closest" => "closest",
+        "fastest" => "fastest",
+        "easiest" => "easiest",
+        _ => "cheapest"
+    };
+
+    public int GetReserveFor(string itemId)
+    {
+        if (!string.IsNullOrEmpty(itemId) && PerItemReserves.TryGetValue(itemId, out int custom))
+        {
+            return Math.Clamp(custom, 0, 999);
+        }
+        return Math.Clamp(ReserveMinStock, 0, 999);
+    }
+
+    public void SetReserveFor(string itemId, int qty)
+    {
+        if (string.IsNullOrEmpty(itemId)) return;
+        qty = Math.Clamp(qty, 0, 999);
+        if (qty == ReserveMinStock)
+        {
+            PerItemReserves.Remove(itemId);
+        }
+        else
+        {
+            PerItemReserves[itemId] = qty;
+        }
+        Save();
     }
 
     public void Save()
