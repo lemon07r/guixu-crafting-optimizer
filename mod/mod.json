@@ -3,7 +3,7 @@
   "name": "炼制筹算 — 智能配料、配方规划与寻材助手",
   "nameEn": "Crafting Optimizer & Material Planner — Smart Fill, Recipe Planning, Previews & Sourcing",
   "author": "lemon07r",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "不修改任何配方、概率、消耗或价格规则，为炼丹、炼器、符箓、阵法、重炼、刻纹与洞府升级提供合法的配料优化、跨库存配方规划、结果预览、装备对比、珍材保护与寻材采购助手。\n\n• 四档优化策略（与原版「省料」正交叠加）：省料（Economy）、均衡（Balanced）、极品（Quality）、收益（Profit）直接面板点选；支持成色/概率下限（如 100% 或 ≥90% 顶阶）、整盘重配（Shift+一键放入）与可炼炉数统计。\n• 跨库存配方筹算：无视当前背包限制推演最优配方与多炉用量，探索未拥有材料的副词条与产区前缀（自动校验互斥/协同），支持当前可得 vs 全图鉴推演，材料齐备可一键填入。\n• 仿原生结果预览与对比：清晰区分必定属性/效果与随机概率分布，支持「已放材料」与「筹算方案」切换、四模式横向对比及与当前穿戴装备的战力差值对比。\n• 寻材与采购清单：按郡→地点→摊位/采集点分组，计算传送阵费用与陆行天数，区分售罄补货、妖兽掉落、灵兽园、秘境与可自制；支持 F8 悬停万物寻材、万物谱/洞府升级/重炼/刻纹快捷寻材、单品保留量与可复制采购清单。\n\nNon-cheating crafting QoL for Alchemy, Artificing, Talismans, Arrays, Gear Refining, Engraving, and Cave Upgrades. Features direct Economy/Balanced/Quality/Profit modes, quality-probability targets, inventory-independent recipe planning, rich placed-vs-proposed outcome previews with equipped gear comparison, F8 hovered-item & Codex/Upgrade/Refine/Engrave sourcing, grouped shopping routes with teleport/travel times, and per-item reserve protection.\n\nGitHub: https://github.com/lemon07r/guixu-crafting-optimizer",
   "gameVersion": "1.0.1",
   "dependencies": [],

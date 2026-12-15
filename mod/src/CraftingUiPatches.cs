@@ -48,11 +48,17 @@ internal static class CraftingUiPatches
         PatchUtil.SafeFieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>("_forgeInputs");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, string>? RoomPatternRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, string>("_pattern");
+    private static readonly AccessTools.FieldRef<BuildingRoomScene, bool>? RoomTrayRef =
+        PatchUtil.SafeFieldRef<BuildingRoomScene, bool>("_tray");
 
     private static readonly AccessTools.FieldRef<ItemCodexWindow, ScreenContext>? CodexContextRef =
         PatchUtil.SafeFieldRef<ItemCodexWindow, ScreenContext>("_context");
     private static readonly PropertyInfo? CodexCurrentProp =
         AccessTools.Property(typeof(ItemCodexWindow), "Current");
+    private static readonly PropertyInfo? RoomCapacityProp =
+        AccessTools.Property(typeof(BuildingRoomScene), "Capacity");
+    private static readonly PropertyInfo? RoomForgeCapacityProp =
+        AccessTools.Property(typeof(BuildingRoomScene), "ForgeCapacity");
 
     private static readonly MethodInfo? RoomRequestRefresh = AccessTools.Method(typeof(BuildingRoomScene), "RequestRoomRefresh");
     private static readonly MethodInfo? RoomForgeRequest = AccessTools.Method(typeof(BuildingRoomScene), "ForgeRequest");
@@ -61,12 +67,19 @@ internal static class CraftingUiPatches
     private static readonly MethodInfo? RoomHomeUpgradeHere = AccessTools.Method(typeof(BuildingRoomScene), "HomeUpgradeHere");
     private static readonly MethodInfo? RoomRefineStack = AccessTools.Method(typeof(BuildingRoomScene), "RefineStack");
     private static readonly MethodInfo? RoomRefineRequest = AccessTools.Method(typeof(BuildingRoomScene), "RefineRequest");
+    private static readonly MethodInfo? RoomMarkForgeTray = AccessTools.Method(typeof(BuildingRoomScene), "MarkForgeTray");
+    private static readonly MethodInfo? RoomForgeTargetSlot = AccessTools.Method(typeof(BuildingRoomScene), "ForgeTargetSlot", new[] { typeof(string), typeof(int) });
+    private static readonly MethodInfo? RoomAlchemyTargetSlot = AccessTools.Method(typeof(BuildingRoomScene), "AlchemyTargetSlot", new[] { typeof(string), typeof(int) });
 
     private static readonly AccessTools.FieldRef<CraftingService, IContentCatalog>? CraftingContentRef =
         PatchUtil.SafeFieldRef<CraftingService, IContentCatalog>("content");
 
     [ThreadStatic]
     private static BuildingRoomScene? _activeRoom;
+    [ThreadStatic]
+    private static List<(string ItemId, int Quantity)?>? _savedForgeInputs;
+    [ThreadStatic]
+    private static List<(string ItemId, int Quantity)?>? _savedAlchemyInputs;
 
     private static string? _lastHoveredItemId;
     private static WeakReference<ItemTooltip>? _lastTooltip;
@@ -99,11 +112,11 @@ internal static class CraftingUiPatches
 
         PatchUtil.TryPatch(harmony,
             AccessTools.Method(typeof(BuildingRoomScene), "FillForge"),
-            typeof(CraftingUiPatches), prefix: nameof(BeforeFillForge));
+            typeof(CraftingUiPatches), prefix: nameof(BeforeFillForge), postfix: nameof(AfterFillForge));
 
         PatchUtil.TryPatch(harmony,
             AccessTools.Method(typeof(BuildingRoomScene), "FillAlchemy"),
-            typeof(CraftingUiPatches), prefix: nameof(BeforeFillAlchemy));
+            typeof(CraftingUiPatches), prefix: nameof(BeforeFillAlchemy), postfix: nameof(AfterFillAlchemy));
 
         PatchUtil.TryPatch(harmony,
             AccessTools.Method(typeof(BuildingRoomScene), "AddForgeNeeds"),
@@ -181,28 +194,95 @@ internal static class CraftingUiPatches
             StrictTargets: ModConfig.Current.StrictTargets);
     }
 
+    private static int GetRoomSlots(BuildingRoomScene room, IContentCatalog content, bool isAlchemy)
+    {
+        int? propVal = (isAlchemy ? RoomCapacityProp : RoomForgeCapacityProp)?.GetValue(room) as int?;
+        if (propVal.HasValue && propVal.Value > 0)
+        {
+            return propVal.Value;
+        }
+        int toolTier = Math.Max(1, RoomToolRef?.Invoke(room)?.Tier ?? 1);
+        return Math.Max(1, content.CraftModel.Bench.SlotsForToolTier(toolTier));
+    }
+
     private static bool BeforeFillForge(BuildingRoomScene __instance)
     {
+        _savedForgeInputs = null;
         if (ModConfig.Current.Enabled && ModConfig.Current.ReplaceVanillaFill && EffectiveMode != OptimizeMode.Vanilla
             && (ModConfig.Current.FullTrayReoptimize || (!UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift)))
             && RoomForgeInputsRef != null)
         {
             var inputs = RoomForgeInputsRef(__instance);
+            if (inputs.Any(x => x.HasValue))
+            {
+                _savedForgeInputs = new List<(string ItemId, int Quantity)?>(inputs);
+            }
             for (int i = 0; i < inputs.Count; i++) inputs[i] = null;
         }
         return true;
     }
 
+    private static void AfterFillForge(BuildingRoomScene __instance)
+    {
+        try
+        {
+            if (_savedForgeInputs != null && _savedForgeInputs.Count > 0 && RoomForgeInputsRef != null)
+            {
+                var inputs = RoomForgeInputsRef(__instance);
+                if (inputs.All(x => !x.HasValue))
+                {
+                    while (inputs.Count < _savedForgeInputs.Count) inputs.Add(null);
+                    for (int i = 0; i < _savedForgeInputs.Count; i++)
+                    {
+                        inputs[i] = _savedForgeInputs[i];
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _savedForgeInputs = null;
+        }
+    }
+
     private static bool BeforeFillAlchemy(BuildingRoomScene __instance)
     {
+        _savedAlchemyInputs = null;
         if (ModConfig.Current.Enabled && ModConfig.Current.ReplaceVanillaFill && EffectiveMode != OptimizeMode.Vanilla
             && (ModConfig.Current.FullTrayReoptimize || (!UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift)))
             && RoomAlchemyInputsRef != null)
         {
             var inputs = RoomAlchemyInputsRef(__instance);
+            if (inputs.Any(x => x.HasValue))
+            {
+                _savedAlchemyInputs = new List<(string ItemId, int Quantity)?>(inputs);
+            }
             for (int i = 0; i < inputs.Count; i++) inputs[i] = null;
         }
         return true;
+    }
+
+    private static void AfterFillAlchemy(BuildingRoomScene __instance)
+    {
+        try
+        {
+            if (_savedAlchemyInputs != null && _savedAlchemyInputs.Count > 0 && RoomAlchemyInputsRef != null)
+            {
+                var inputs = RoomAlchemyInputsRef(__instance);
+                if (inputs.All(x => !x.HasValue))
+                {
+                    while (inputs.Count < _savedAlchemyInputs.Count) inputs.Add(null);
+                    for (int i = 0; i < _savedAlchemyInputs.Count; i++)
+                    {
+                        inputs[i] = _savedAlchemyInputs[i];
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _savedAlchemyInputs = null;
+        }
     }
 
     private static bool BeforeForgeTopUp(
@@ -385,7 +465,7 @@ internal static class CraftingUiPatches
                 CraftingRecipeDefinition? r = RoomRecipeRef(__instance);
                 if (w != null && r != null)
                 {
-                    OpenPreviewFor(__instance, w, c.Content, r, GetAlchemyPlaced(__instance), 6, isAlchemy: true);
+                    OpenPreviewFor(__instance, w, c.Content, r, GetAlchemyPlaced(__instance), GetRoomSlots(__instance, c.Content, isAlchemy: true), isAlchemy: true);
                 }
             });
             prevBtn.Visible = showForgeBar;
@@ -398,7 +478,7 @@ internal static class CraftingUiPatches
                 CraftingRecipeDefinition? r = RoomRecipeRef(__instance);
                 if (w != null && r != null)
                 {
-                    OpenPlannerFor(__instance, w, c.Content, r, 6, isAlchemy: true);
+                    OpenPlannerFor(__instance, w, c.Content, r, GetRoomSlots(__instance, c.Content, isAlchemy: true), isAlchemy: true);
                 }
             });
             planBtn.Visible = showForgeBar;
@@ -411,7 +491,7 @@ internal static class CraftingUiPatches
                 CraftingRecipeDefinition? r = RoomRecipeRef(__instance);
                 if (w != null && r != null)
                 {
-                    OpenSourcingFor(__instance, w, c.Content, r, GetAlchemyPlaced(__instance), 6);
+                    OpenSourcingFor(__instance, w, c.Content, r, GetAlchemyPlaced(__instance), GetRoomSlots(__instance, c.Content, isAlchemy: true));
                 }
             });
             srcBtn.Visible = showForgeBar;
@@ -476,7 +556,7 @@ internal static class CraftingUiPatches
             int toolTier = RoomToolRef?.Invoke(__instance)?.Tier ?? 0;
             bool commissioned = RoomCommissionedRef?.Invoke(__instance) ?? false;
 
-            var req = BuildCraftContext(world, pool, ctx.Content, recipe, placed, 6, EffectiveMode,
+            var req = BuildCraftContext(world, pool, ctx.Content, recipe, placed, GetRoomSlots(__instance, ctx.Content, isAlchemy: true), EffectiveMode,
                 ActiveState.TargetTierOverride, toolTier, commissioned, null, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
             OptimizationPlan plan = CraftOptimizer.Optimize(req);
             OptimizationPlan placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
@@ -513,7 +593,7 @@ internal static class CraftingUiPatches
             if (recipe == null || !recipe.IsForge) return;
 
             var placed = Array.Empty<(string ItemId, int Quantity)>();
-            int slots = 6;
+            int slots = GetRoomSlots(__instance, ctx.Content, isAlchemy: false);
             string? prefPick = RoomForgePickRef?.Invoke(__instance);
             if (RoomForgeRequest?.Invoke(__instance, null) is WorkshopCraftRequest wreq)
             {
@@ -633,7 +713,7 @@ internal static class CraftingUiPatches
 
             var srcBtn = MakeSmallButton("CraftOptNeedsSourceBtn", UiTextHelper.L("筹算寻材", "Opt Source"), () =>
             {
-                OpenSourcingFor(__instance, world, ctx.Content, recipe, Array.Empty<(string, int)>(), 6);
+                OpenSourcingFor(__instance, world, ctx.Content, recipe, Array.Empty<(string, int)>(), GetRoomSlots(__instance, ctx.Content, isAlchemy: false));
             });
             PatchUtil.SetTooltip(srcBtn, UiTextHelper.L("寻材与缺料清单", "Material Sourcing"),
                 UiTextHelper.L("查看缺料坊市价格、库存、采集点与路程天数", "Compare shop prices, stock, gathering sites & travel days"));
@@ -641,7 +721,7 @@ internal static class CraftingUiPatches
 
             var planBtn = MakeSmallButton("CraftOptNeedsPlanBtn", UiTextHelper.L("配方筹算", "Plan Recipe"), () =>
             {
-                OpenPlannerFor(__instance, world, ctx.Content, recipe, 6, isAlchemy: false);
+                OpenPlannerFor(__instance, world, ctx.Content, recipe, GetRoomSlots(__instance, ctx.Content, isAlchemy: false), isAlchemy: false);
             });
             PatchUtil.SetTooltip(planBtn, UiTextHelper.L("配方筹算规划", "Optimal Recipe Planner"),
                 UiTextHelper.L("跨库存推演最优配方、查看所需材料与缺料成本", "Plan optimal recipes beyond current inventory"));
@@ -919,19 +999,33 @@ internal static class CraftingUiPatches
         {
             inputs[i] = null;
         }
-        int idx = 0;
+        MethodInfo? targetSlotMethod = isAlchemy ? RoomAlchemyTargetSlot : RoomForgeTargetSlot;
         foreach (var (itemId, qty) in plan.Inputs)
         {
             if (qty <= 0) continue;
-            if (idx < inputs.Count)
+            int slot = (targetSlotMethod?.Invoke(room, new object[] { itemId, -1 }) as int?) ?? -1;
+            if (slot < 0)
             {
-                inputs[idx++] = (itemId, qty);
+                slot = inputs.FindIndex(x => !x.HasValue);
+            }
+            if (slot >= 0)
+            {
+                while (inputs.Count <= slot) inputs.Add(null);
+                int existingQty = inputs[slot]?.ItemId == itemId ? inputs[slot]!.Value.Quantity : 0;
+                inputs[slot] = (itemId, existingQty + qty);
             }
             else
             {
                 inputs.Add((itemId, qty));
-                idx++;
             }
+        }
+        if (isAlchemy)
+        {
+            if (RoomTrayRef != null) RoomTrayRef(room) = true;
+        }
+        else
+        {
+            RoomMarkForgeTray?.Invoke(room, null);
         }
     }
 
