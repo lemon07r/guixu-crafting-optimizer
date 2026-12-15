@@ -189,9 +189,10 @@ internal static class PlannerModal
         };
         ctrlRow.AddChild(scopeBtn);
 
-        // Target Affix & Regional Specialty Explorer
+        // Target Affix & Regional Specialty Explorer (include home warehouse via MaterialPoolAt)
         var ownedMap = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (ItemStack s in world.PlayerCharacter.Items)
+        WorldCharacter matPool = new CraftingService(content).MaterialPoolAt(world, world.PlayerPersonId, world.PlayerCharacter.LocationId);
+        foreach (ItemStack s in matPool.Items)
         {
             if (s.Quantity > 0) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
         }
@@ -325,6 +326,14 @@ internal static class PlannerModal
             UiType.Apply(gLbl, UiType.Tier.Caption);
             gLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
             _body.AddChild(gLbl);
+        }
+
+        if (!string.IsNullOrEmpty(sel.MultiBatchNote))
+        {
+            var mbLbl = new Label { Text = sel.MultiBatchNote };
+            UiType.Apply(mbLbl, UiType.Tier.Caption);
+            mbLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
+            _body.AddChild(mbLbl);
         }
 
         // Ingredient Breakdown with direct Source button

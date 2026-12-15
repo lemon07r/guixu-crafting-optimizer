@@ -39,7 +39,8 @@ public sealed record PlannedRecipeEntry(
     int EstMissingStones,
     bool CanApplyDirectly,
     bool IsObtainableNow,
-    IReadOnlyList<string> UnmetRequirements);
+    IReadOnlyList<string> UnmetRequirements,
+    string MultiBatchNote = "");
 
 public sealed record ExplorableTarget(
     string Id,
@@ -73,7 +74,6 @@ public static class RecipePlannerService
         batchCount = Math.Clamp(batchCount, 1, 99);
         ForgeModelDefinition forge = content.CraftModel.ForgeOf(recipe.CraftDiscipline) ?? content.CraftModel.ForgeRules;
         ForgeKindDefinition? kind = forge.KindOf(recipe.ForgeClass);
-        GearLinesDefinition gearLines = content.CombatModel.Gear ?? GearLinesDefinition.Empty;
 
         WorldCharacter player = world.PlayerCharacter;
         WorldCharacter pool = new CraftingService(content).MaterialPoolAt(world, world.PlayerPersonId, player.LocationId);
@@ -88,14 +88,14 @@ public static class RecipePlannerService
             if (s.Quantity > 0) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
         }
 
-        // Determine candidate materials & obtainability
-        int virtualStockPerItem = Math.Max(20, forge.CapOf(recipe.ForgeClass) * batchCount);
+        int theoreticalStockPerItem = Math.Max(20, forge.CapOf(recipe.ForgeClass) * batchCount);
         var virtualStacks = new List<ItemStack>();
         var obtainableSet = new HashSet<string>(StringComparer.Ordinal);
+        var ownedUsableMap = new Dictionary<string, int>(StringComparer.Ordinal);
+        var missingCostMap = new Dictionary<string, double>(StringComparer.Ordinal);
+        var realAvailMap = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        // Pre-index visible in-stock shop items in known world
-        var shopAvailSet = BuildObtainableShopSet(world, content, player);
-        var gatherAvailSet = BuildObtainableGatherSet(world, content, player);
+        bool revealAll = ModConfig.Current.RevealUndiscoveredSources;
 
         foreach (ItemDefinition item in content.Items.All)
         {
@@ -105,29 +105,64 @@ public static class RecipePlannerService
                 : ForgeRules.IsMaterial(item, forge);
             if (!eligible) continue;
 
-            int ownedUsable = Math.Max(0, ownedMap.GetValueOrDefault(item.Id) - ModConfig.Current.GetReserveFor(item.Id));
-            bool isObtainable = ownedUsable >= 1 || shopAvailSet.Contains(item.Id) || gatherAvailSet.Contains(item.Id);
+            int rawOwned = ownedMap.GetValueOrDefault(item.Id);
+            int reserve = ModConfig.Current.GetReserveFor(item.Id);
+            int ownedUsable = Math.Max(0, rawOwned - reserve);
+            ownedUsableMap[item.Id] = ownedUsable;
+
+            ItemAcquisitionSnapshot acq = MaterialSourcingService.InspectAcquisition(world, content, item.Id, revealAll);
+            int realisticGather = acq.HasOpenGather
+                ? Math.Max(acq.TotalGatherStock, acq.BestGatherDailyRate > 0 ? Math.Min(10, (int)Math.Ceiling(acq.BestGatherDailyRate * 3)) : 0)
+                : (acq.TotalGatherStock > 0 ? acq.TotalGatherStock : 0);
+            int externalStock = acq.TotalShopStock + realisticGather;
+            bool isObtainable = ownedUsable >= 1 || externalStock >= 1;
             if (isObtainable) obtainableSet.Add(item.Id);
 
-            if (scope == PlannerScope.ObtainableNow && !isObtainable) continue;
-
-            // In ObtainableNow, cap to owned + obtainable; if only owned (not in shop/gather), cap to ownedUsable
-            int qty = (scope == PlannerScope.ObtainableNow && !shopAvailSet.Contains(item.Id) && !gatherAvailSet.Contains(item.Id))
-                ? ownedUsable
-                : Math.Max(ownedUsable, virtualStockPerItem);
-
-            if (qty > 0)
+            if (acq.TotalShopStock > 0 && acq.BestUnitBuyPrice < int.MaxValue)
             {
+                ShopOffer bestPool = acq.KnownPools[0];
+                double tpAmortized = bestPool.TeleportAvailable ? bestPool.TeleportCostStones / Math.Max(1.0, Math.Min(bestPool.Stock, 5)) : 0.0;
+                double travelPenalty = bestPool.BestTotalDays * 2.0;
+                missingCostMap[item.Id] = acq.BestUnitBuyPrice + tpAmortized + travelPenalty;
+            }
+            else if (realisticGather > 0)
+            {
+                missingCostMap[item.Id] = Math.Max(1.0, MarketRules.BuyPrice(item, content.EconomyModel) * 1.15);
+            }
+            else
+            {
+                missingCostMap[item.Id] = Math.Max(1.0, MarketRules.BuyPrice(item, content.EconomyModel) * 1.5);
+            }
+
+            if (scope == PlannerScope.ObtainableNow)
+            {
+                if (!isObtainable) continue;
+                int totalRawQty = rawOwned + externalStock;
+                int totalUsableQty = ownedUsable + externalStock;
+                realAvailMap[item.Id] = totalUsableQty;
+                if (totalUsableQty > 0)
+                {
+                    // Pass rawOwned + externalStock so AvailableCount subtracts reserve ONCE (no double subtraction)
+                    virtualStacks.Add(new ItemStack(item.Id, totalRawQty));
+                }
+            }
+            else
+            {
+                int qty = Math.Max(rawOwned, theoreticalStockPerItem);
+                realAvailMap[item.Id] = qty;
                 virtualStacks.Add(new ItemStack(item.Id, qty));
             }
         }
 
         WorldCharacter virtualOwner = player with { Possessions = virtualStacks };
+        var marketCtx = scope == PlannerScope.ObtainableNow
+            ? new MarketValuationContext(world, content, ownedUsableMap, missingCostMap)
+            : new MarketValuationContext(world, content);
 
         var compat = CraftOptimizer.CheckTargetCompatibility(content, recipe, targetStatBias, targetSpecialtyItemId);
 
         var globalUnmet = new List<string>();
-        if (targetTier > 0 && playerCraftTier < targetTier)
+        if (targetTier > 0 && playerCraftTier < targetTier && !commissioned)
         {
             globalUnmet.Add(UiTextHelper.L(
                 $"当前{recipe.CraftDiscipline}技艺 {playerCraftTier} 品，制作 {targetTier} 品会被压阶（需提升技艺或委托）。",
@@ -140,9 +175,9 @@ public static class RecipePlannerService
                 $"Current tool Tier {toolTier} < target Tier {targetTier}."));
         }
 
-        OptimizationRequest MakeReq(OptimizeMode mode, bool frugal = false, string? specOverride = null) => new(
+        OptimizationRequest MakeReq(OptimizeMode mode, bool frugal = false, string? specOverride = null, WorldCharacter? ownerOverride = null) => new(
             World: world,
-            Owner: virtualOwner,
+            Owner: ownerOverride ?? virtualOwner,
             Content: content,
             Recipe: recipe,
             Placed: Array.Empty<(string, int)>(),
@@ -164,9 +199,9 @@ public static class RecipePlannerService
             FullTrayReoptimize: true,
             StrictTargets: false,
             AllowOptionalWondersOverride: mode == OptimizeMode.Quality && ModConfig.Current.AllowOptionalWondersInQuality,
-            IgnoreProtection: scope == PlannerScope.TheoreticalAll);
+            IgnoreProtection: scope == PlannerScope.TheoreticalAll,
+            MarketContext: marketCtx);
 
-        // Note: Temporarily bypass protected item blocks for virtual planning only? No — respect player's ProtectedItemIds unless owned is 0
         var entries = new List<PlannedRecipeEntry>();
         var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
 
@@ -185,9 +220,9 @@ public static class RecipePlannerService
             foreach (var (itemId, qtyPerBatch) in plan.Inputs)
             {
                 int totalNeed = qtyPerBatch * batchCount;
-                int ownedUsable = Math.Max(0, ownedMap.GetValueOrDefault(itemId) - ModConfig.Current.GetReserveFor(itemId));
+                int ownedUsable = ownedUsableMap.GetValueOrDefault(itemId);
                 int miss = Math.Max(0, totalNeed - ownedUsable);
-                bool obt = obtainableSet.Contains(itemId);
+                bool obt = obtainableSet.Contains(itemId) && realAvailMap.GetValueOrDefault(itemId) >= totalNeed;
                 if (!obt && miss > 0) allObtainable = false;
 
                 int estCost = miss > 0 ? MaterialSourcingService.EstimateAcquisitionCost(world, content, itemId, miss) : 0;
@@ -208,37 +243,40 @@ public static class RecipePlannerService
 
             if (!allObtainable)
             {
-                unmet.Add(UiTextHelper.L("部分材料当前未见闻或暂无稳定购买/采集点", "Some materials lack known shop/gather sources"));
+                unmet.Add(UiTextHelper.L("部分材料当前存量不足或暂无稳定购买/采集点", "Some materials lack sufficient stock or known shop/gather sources"));
             }
             if (!string.IsNullOrEmpty(plan.TargetWarning))
             {
                 unmet.Add(plan.TargetWarning);
             }
 
+            string multiBatchNote = string.Empty;
+            if (batchCount > 1 && scope == PlannerScope.ObtainableNow)
+            {
+                multiBatchNote = ComputeMultiBatchAllocationNote(
+                    MakeReq(mode), virtualStacks, batchCount, plan, content);
+            }
+
             bool canApply = totalMissing == 0 && (targetTier <= 0 || playerCraftTier >= plan.ResolvedTier || commissioned);
 
             entries.Add(new PlannedRecipeEntry(
                 label, mode, plan, batchCount, ingList,
-                totalMissing, estMissingStones, canApply, allObtainable, unmet));
+                totalMissing, estMissingStones, canApply, allObtainable, unmet, multiBatchNote));
         }
 
-        // 4 primary modes
         TryAddEntry(UiTextHelper.ModeName(OptimizeMode.Economy), OptimizeMode.Economy, CraftOptimizer.Optimize(MakeReq(OptimizeMode.Economy)));
         TryAddEntry(UiTextHelper.ModeName(OptimizeMode.Balanced), OptimizeMode.Balanced, CraftOptimizer.Optimize(MakeReq(OptimizeMode.Balanced)));
         TryAddEntry(UiTextHelper.ModeName(OptimizeMode.Quality), OptimizeMode.Quality, CraftOptimizer.Optimize(MakeReq(OptimizeMode.Quality)));
         TryAddEntry(UiTextHelper.ModeName(OptimizeMode.Profit), OptimizeMode.Profit, CraftOptimizer.Optimize(MakeReq(OptimizeMode.Profit)));
 
-        // Alternative 1: Owned-only plan (if different)
-        var ownedOnlyPlan = CraftOptimizer.Optimize(MakeReq(OptimizeMode.Balanced) with { Owner = pool, CraftTier = playerCraftTier, ToolTier = toolTier, IgnoreProtection = false });
+        var ownedOnlyPlan = CraftOptimizer.Optimize(MakeReq(OptimizeMode.Balanced, ownerOverride: pool) with { CraftTier = playerCraftTier, ToolTier = toolTier, IgnoreProtection = false });
         if (ownedOnlyPlan.CanCraft)
         {
             TryAddEntry(UiTextHelper.L("仅用现有库存", "Owned Only"), OptimizeMode.Balanced, ownedOnlyPlan);
         }
 
-        // Alternative 2: Frugal Balanced (if different)
         TryAddEntry(UiTextHelper.L("省料均衡", "Frugal Balanced"), OptimizeMode.Balanced, CraftOptimizer.Optimize(MakeReq(OptimizeMode.Balanced, frugal: true)));
 
-        // Alternative 3: Explore top regional specialty if none requested & item is gear
         if (string.IsNullOrEmpty(targetSpecialtyItemId) && string.IsNullOrEmpty(targetStatBias))
         {
             var specs = ListExplorableSpecialties(content, recipe, ownedMap);
@@ -254,6 +292,50 @@ public static class RecipePlannerService
         }
 
         return new PlannerResult(entries, compat, globalUnmet);
+    }
+
+    private static string ComputeMultiBatchAllocationNote(
+        OptimizationRequest baseReq,
+        List<ItemStack> initialStacks,
+        int batchCount,
+        OptimizationPlan uniformPlan,
+        IContentCatalog content)
+    {
+        var remPool = initialStacks.ToDictionary(s => s.ItemId, s => s.Quantity, StringComparer.Ordinal);
+        bool anyDiff = false;
+        int sequentialBatchesOk = 0;
+
+        for (int b = 0; b < batchCount; b++)
+        {
+            var curStacks = remPool.Where(kv => kv.Value > 0).Select(kv => new ItemStack(kv.Key, kv.Value)).ToList();
+            OptimizationPlan step = CraftOptimizer.Optimize(baseReq with { Owner = baseReq.Owner with { Possessions = curStacks } });
+            if (!step.CanCraft) break;
+            sequentialBatchesOk++;
+
+            if (!InputsMatch(step.Inputs, uniformPlan.Inputs))
+            {
+                anyDiff = true;
+            }
+            foreach (var (id, qty) in step.Inputs)
+            {
+                remPool[id] = Math.Max(0, remPool.GetValueOrDefault(id) - qty);
+            }
+        }
+
+        if (sequentialBatchesOk == batchCount && anyDiff)
+        {
+            return UiTextHelper.L(
+                $"多炉提示：第 1~{batchCount} 炉若分批动态替换有限库存，可完整炼制全部 {batchCount} 炉（免受单批固定配方库存上限限制）。",
+                $"Multi-batch tip: Sequential allocation adapts across finite stock to complete all {batchCount} batches.");
+        }
+        return string.Empty;
+    }
+
+    private static bool InputsMatch(IReadOnlyList<(string ItemId, int Quantity)> a, IReadOnlyList<(string ItemId, int Quantity)> b)
+    {
+        if (a.Count != b.Count) return false;
+        var mapA = a.ToDictionary(x => x.ItemId, x => x.Quantity, StringComparer.Ordinal);
+        return b.All(x => mapA.TryGetValue(x.ItemId, out int q) && q == x.Quantity);
     }
 
     public static IReadOnlyList<ExplorableTarget> ListExplorableBiases(
@@ -296,62 +378,5 @@ public static class RecipePlannerService
             }
         }
         return list;
-    }
-
-    private static HashSet<string> BuildObtainableShopSet(WorldSnapshot world, IContentCatalog content, WorldCharacter player)
-    {
-        var set = new HashSet<string>(StringComparer.Ordinal);
-        bool revealAll = ModConfig.Current.RevealUndiscoveredSources;
-        KnowledgeLedger ledger = KnowledgeLedger.FromSnapshot(world.Knowledge);
-        var homeLocs = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        foreach (LocationInteriorDefinition interior in content.LocationInteriors)
-        {
-            string cid = CountyRef.Of(interior.LocationId) ?? "";
-            if (!world.CountyIds.Contains(cid, StringComparer.Ordinal)) continue;
-            foreach (LocationSlotDefinition slot in interior.Slots)
-            {
-                if (!slot.ActionList.Contains("trade.buy")) continue;
-                if (!revealAll && !SlotVisibility.CanSee(world, ledger, homeLocs, player, slot)) continue;
-                if (SectCounters.ClosedTo(content, world.Organizations, player, slot, interior.LocationId) != null) continue;
-                foreach (ShopItemDefinition entry in MarketRules.ShelfOf(world.ShopStocks, slot))
-                {
-                    if (MarketRules.Available(world.ShopStocks, slot, entry) > 0)
-                    {
-                        set.Add(entry.ItemId);
-                    }
-                }
-            }
-        }
-        return set;
-    }
-
-    private static HashSet<string> BuildObtainableGatherSet(WorldSnapshot world, IContentCatalog content, WorldCharacter player)
-    {
-        var set = new HashSet<string>(StringComparer.Ordinal);
-        bool revealAll = ModConfig.Current.RevealUndiscoveredSources;
-        KnowledgeLedger ledger = KnowledgeLedger.FromSnapshot(world.Knowledge);
-        var homeLocs = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        foreach (LocationInteriorDefinition interior in content.LocationInteriors)
-        {
-            string cid = CountyRef.Of(interior.LocationId) ?? "";
-            if (!world.CountyIds.Contains(cid, StringComparer.Ordinal)) continue;
-            foreach (LocationSlotDefinition slot in interior.Slots)
-            {
-                if (!slot.FacilityTagList.Contains("facility.gather", StringComparer.Ordinal)) continue;
-                if (!revealAll && !SlotVisibility.CanSee(world, ledger, homeLocs, player, slot)) continue;
-                if (GatherAccessRules.Of(content, world, player, slot, interior.LocationId).Kind == GatherAccessKind.Denied) continue;
-
-                foreach (string? yId in new[] { slot.YieldItemId, slot.RareYieldItemId, slot.TreasureYieldItemId })
-                {
-                    if (!string.IsNullOrEmpty(yId) && GatherRules.CanReach(player, yId, content.Items, content.CraftModel.GatheringRules))
-                    {
-                        set.Add(yId);
-                    }
-                }
-            }
-        }
-        return set;
     }
 }

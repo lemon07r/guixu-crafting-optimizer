@@ -77,10 +77,11 @@ public static class UiTextHelper
 
     public static string SortModeName(string? sortMode) => ModConfig.NormalizeSortMode(sortMode) switch
     {
-        "closest" => L("最近", "Closest"),
-        "fastest" => L("最快", "Fastest"),
-        "easiest" => L("最易", "Easiest"),
-        _ => L("最省", "Cheapest")
+        "most_stock" => L("存货最多", "Most Stock"),
+        "closest" => L("最近路程", "Closest"),
+        "fastest" => L("最快到手", "Fastest"),
+        "easiest" => L("最省心", "Easiest"),
+        _ => L("最省灵石", "Cheapest")
     };
 
     public static string QualityName(IContentCatalog content, int quality)

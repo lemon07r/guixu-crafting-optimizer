@@ -16,6 +16,7 @@ internal static class SourcingModal
 
     private static int _tabIndex; // 0 = Current, 1 = Shopping Basket
     private static string _copiedNote = string.Empty;
+    private static bool _subtractOwnedInBasket = true;
 
     public static void Show(
         Node host,
@@ -28,6 +29,7 @@ internal static class SourcingModal
         EnsureBuilt(host);
         if (_panel == null || _body == null) return;
 
+        ShoppingBasket.EnsureWorld(world);
         _copiedNote = string.Empty;
         _tabIndex = 0;
         Rebuild(host, world, content, summary, onProtectionChanged, onRefreshSummary);
@@ -39,10 +41,15 @@ internal static class SourcingModal
         EnsureBuilt(host);
         if (_panel == null || _body == null) return;
 
+        ShoppingBasket.EnsureWorld(world);
         _copiedNote = string.Empty;
         _tabIndex = 1;
-        var summary = ShoppingBasket.BuildSummary(world, content, ModConfig.Current.SourcingSortMode);
-        Rebuild(host, world, content, summary, onProtectionChanged, sort => ShoppingBasket.BuildSummary(world, content, sort));
+        var emptyCurrent = new SourcingSummary(
+            Array.Empty<ItemSourcingReport>(),
+            Array.Empty<(string, string, string, int, int, int)>(),
+            Array.Empty<CountyShoppingGroup>(),
+            0, 0, ModConfig.Current.SourcingSortMode);
+        Rebuild(host, world, content, emptyCurrent, onProtectionChanged, null);
         _panel.Visible = true;
     }
 
@@ -67,10 +74,10 @@ internal static class SourcingModal
             AnchorRight = 0.5f,
             AnchorTop = 0.5f,
             AnchorBottom = 0.5f,
-            OffsetLeft = -560f,
-            OffsetRight = 560f,
-            OffsetTop = -400f,
-            OffsetBottom = 400f
+            OffsetLeft = -580f,
+            OffsetRight = 580f,
+            OffsetTop = -410f,
+            OffsetBottom = 410f
         };
         panel.AddThemeStyleboxOverride("panel", InkSkin.SharedPanel());
         layer.AddChild(panel);
@@ -136,7 +143,7 @@ internal static class SourcingModal
         foreach (Node child in _body.GetChildren()) child.QueueFree();
 
         SourcingSummary activeSummary = _tabIndex == 1
-            ? ShoppingBasket.BuildSummary(world, content, ModConfig.Current.SourcingSortMode)
+            ? ShoppingBasket.BuildSummary(world, content, ModConfig.Current.SourcingSortMode, _subtractOwnedInBasket)
             : currentSummary;
 
         // Top toolbar: Tabs + Sort + Discovery toggle
@@ -162,7 +169,7 @@ internal static class SourcingModal
 
         bar.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
 
-        foreach (string sm in new[] { "cheapest", "closest", "fastest", "easiest" })
+        foreach (string sm in new[] { "cheapest", "most_stock", "closest", "fastest", "easiest" })
         {
             bool activeSort = ModConfig.Current.SourcingSortMode == sm;
             var sBtn = MakeBtn(UiTextHelper.SortModeName(sm), activeSort);
@@ -202,15 +209,30 @@ internal static class SourcingModal
         };
         actRow.AddChild(copyBtn);
 
-        if (_tabIndex == 1 && ShoppingBasket.Count > 0)
+        if (_tabIndex == 1)
         {
-            var clearBtn = MakeBtn(UiTextHelper.L("清空清单", "Clear List"), false);
-            clearBtn.Pressed += () =>
+            var subBtn = MakeBtn(
+                _subtractOwnedInBasket
+                    ? UiTextHelper.L("已扣除现有库存", "Subtracting Owned")
+                    : UiTextHelper.L("按清单全量采购", "Full List Qty"),
+                _subtractOwnedInBasket);
+            subBtn.Pressed += () =>
             {
-                ShoppingBasket.Clear();
+                _subtractOwnedInBasket = !_subtractOwnedInBasket;
                 Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
             };
-            actRow.AddChild(clearBtn);
+            actRow.AddChild(subBtn);
+
+            if (ShoppingBasket.Count > 0)
+            {
+                var clearBtn = MakeBtn(UiTextHelper.L("清空清单", "Clear List"), false);
+                clearBtn.Pressed += () =>
+                {
+                    ShoppingBasket.Clear();
+                    Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
+                };
+                actRow.AddChild(clearBtn);
+            }
         }
 
         if (!string.IsNullOrEmpty(_copiedNote))
@@ -219,6 +241,14 @@ internal static class SourcingModal
             UiType.Apply(noteLbl, UiType.Tier.Caption);
             noteLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
             actRow.AddChild(noteLbl);
+        }
+
+        if (!string.IsNullOrEmpty(activeSummary.OverallRecommendation))
+        {
+            var recLbl = new Label { Text = activeSummary.OverallRecommendation };
+            UiType.Apply(recLbl, UiType.Tier.Caption);
+            recLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
+            _body.AddChild(recLbl);
         }
 
         // Grouped Shopping Route by County -> Location -> Vendor
@@ -286,21 +316,47 @@ internal static class SourcingModal
             return;
         }
 
+        bool isSingleLookup = _tabIndex == 0 && activeSummary.Items.Count == 1;
+
         foreach (ItemSourcingReport item in activeSummary.Items)
         {
             var rowBox = new HBoxContainer();
             rowBox.AddThemeConstantOverride("separation", 6);
             _body.AddChild(rowBox);
 
-            string needTxt = item.Needed > 0 ? UiTextHelper.L($" | 缺 {item.Needed}", $" | Need {item.Needed}") : "";
+            string needTxt = item.Needed > 0
+                ? (item.ShortfallQty > 0
+                    ? UiTextHelper.L($" | 需{item.Needed}(缺{item.ShortfallQty})", $" | Need {item.Needed} (Short {item.ShortfallQty})")
+                    : UiTextHelper.L($" | 需{item.Needed}", $" | Need {item.Needed}"))
+                : string.Empty;
+            string stockTotTxt = UiTextHelper.L($" | 总存:{item.TotalShopStock}采:{item.TotalGatherStock}", $" | Shop:{item.TotalShopStock} Gather:{item.TotalGatherStock}");
             var nameLbl = new Label
             {
-                Text = $"{UiTextHelper.TierName(item.Tier)} {item.ItemName} ({UiTextHelper.L($"有 {item.Owned}", $"Own {item.Owned}")}{needTxt})",
+                Text = $"{UiTextHelper.TierName(item.Tier)} {item.ItemName} ({UiTextHelper.L($"有 {item.Owned}", $"Own {item.Owned}")}{needTxt}{stockTotTxt})",
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
             };
             UiType.Apply(nameLbl, UiType.Tier.Action);
             nameLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
             rowBox.AddChild(nameLbl);
+
+            // Bulk target quantity stepper for single-item lookup
+            if (isSingleLookup)
+            {
+                foreach (int delta in new[] { -5, -1, 1, 5, 10 })
+                {
+                    string lbl = delta > 0 ? $"+{delta}" : delta.ToString();
+                    var qBtn = MakeBtn(lbl, false);
+                    qBtn.CustomMinimumSize = new Vector2(32f, 30f);
+                    qBtn.Pressed += () =>
+                    {
+                        int nextQty = Math.Max(0, item.Needed + delta);
+                        var next = MaterialSourcingService.BuildSingleItemSummary(world, content, item.ItemId, nextQty, ModConfig.Current.SourcingSortMode);
+                        Rebuild(host, world, content, next, onProtectionChanged,
+                            s => MaterialSourcingService.BuildSingleItemSummary(world, content, item.ItemId, nextQty, s));
+                    };
+                    rowBox.AddChild(qBtn);
+                }
+            }
 
             // Per-item reserve stepper
             int curRes = ModConfig.Current.GetReserveFor(item.ItemId);
@@ -310,7 +366,8 @@ internal static class SourcingModal
             {
                 ModConfig.Current.SetReserveFor(item.ItemId, Math.Max(0, curRes - 1));
                 onProtectionChanged?.Invoke();
-                Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
+                var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : currentSummary;
+                Rebuild(host, world, content, next, onProtectionChanged, onRefreshSummary);
             };
             rowBox.AddChild(resMinus);
 
@@ -324,7 +381,8 @@ internal static class SourcingModal
             {
                 ModConfig.Current.SetReserveFor(item.ItemId, curRes + 1);
                 onProtectionChanged?.Invoke();
-                Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
+                var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : currentSummary;
+                Rebuild(host, world, content, next, onProtectionChanged, onRefreshSummary);
             };
             rowBox.AddChild(resPlus);
 
@@ -334,16 +392,28 @@ internal static class SourcingModal
             {
                 ModConfig.Current.ToggleProtected(item.ItemId);
                 onProtectionChanged?.Invoke();
-                Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
+                var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : currentSummary;
+                Rebuild(host, world, content, next, onProtectionChanged, onRefreshSummary);
             };
             rowBox.AddChild(protBtn);
 
-            if (item.Needed > 0)
+            if (_tabIndex == 1)
             {
+                var remBtn = MakeBtn(UiTextHelper.L("移出", "Remove"), false);
+                remBtn.Pressed += () =>
+                {
+                    ShoppingBasket.Remove(item.ItemId);
+                    Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
+                };
+                rowBox.AddChild(remBtn);
+            }
+            else
+            {
+                int addQty = item.Needed > 0 ? item.Needed : 1;
                 var addBasketBtn = MakeBtn(UiTextHelper.L("+清单", "+List"), false);
                 addBasketBtn.Pressed += () =>
                 {
-                    ShoppingBasket.Add(item.ItemId, item.Needed, item.ItemName);
+                    ShoppingBasket.Add(item.ItemId, addQty, item.ItemName, world);
                     Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
                 };
                 rowBox.AddChild(addBasketBtn);
@@ -358,29 +428,51 @@ internal static class SourcingModal
             };
             rowBox.AddChild(codexBtn);
 
+            if (!string.IsNullOrEmpty(item.Recommendation))
+            {
+                var irec = new Label { Text = "    " + item.Recommendation };
+                UiType.Apply(irec, UiType.Tier.Caption);
+                irec.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
+                _body.AddChild(irec);
+            }
+
             // Shops
             foreach (ShopOffer s in item.Shops)
             {
                 string travelTxt = s.TeleportAvailable
-                    ? UiTextHelper.L($"传送{s.TeleportCostStones}s", $"TP {s.TeleportCostStones}s")
-                    : UiTextHelper.L($"{s.TravelDays}日", $"{s.TravelDays}d");
+                    ? UiTextHelper.L(
+                        s.ViaHubTeleport ? $"枢纽传送{s.TeleportCostStones}s({s.BestTotalDays}日)" : $"传送{s.TeleportCostStones}s",
+                        s.ViaHubTeleport ? $"Hub TP {s.TeleportCostStones}s ({s.BestTotalDays}d)" : $"TP {s.TeleportCostStones}s")
+                    : UiTextHelper.L($"{s.BestTotalDays}日", $"{s.BestTotalDays}d");
                 string usedTag = s.IsAcquired ? UiTextHelper.L(" [寄售]", " [Used]") : "";
+                string poolTag = s.SharedPoolSiteCount > 1
+                    ? UiTextHelper.L($" [共池{s.SharedPoolSiteCount}处]", $" [Shared×{s.SharedPoolSiteCount}]")
+                    : "";
+                string bulkTag = item.Needed > 1 && s.MarginalTotalForNeed > 0
+                    ? UiTextHelper.L($" | {Math.Min(item.Needed, s.Stock)}件实付{s.MarginalTotalForNeed}s", $" | {Math.Min(item.Needed, s.Stock)}@{s.MarginalTotalForNeed}s")
+                    : "";
                 var sl = new Label
                 {
                     Text = UiTextHelper.L(
-                        $"    [坊市] {s.CountyName}·{s.LocationName}·{s.SlotName} | 存{s.Stock} | {s.UnitPrice}灵石 | {travelTxt}{usedTag}",
-                        $"    [Shop] {s.CountyName}·{s.LocationName}·{s.SlotName} | Stock {s.Stock} | {s.UnitPrice}s | {travelTxt}{usedTag}")
+                        $"    [坊市] {s.CountyName}·{s.LocationName}·{s.SlotName} | 存{s.Stock} | 首件{s.UnitPrice}灵石{bulkTag} | {travelTxt}{usedTag}{poolTag}",
+                        $"    [Shop] {s.CountyName}·{s.LocationName}·{s.SlotName} | Stock {s.Stock} | {s.UnitPrice}s{bulkTag} | {travelTxt}{usedTag}{poolTag}")
                 };
                 UiType.Apply(sl, UiType.Tier.Caption);
                 _body.AddChild(sl);
             }
 
-            // Out-of-stock shops with restock info
+            // Out-of-stock shops with accurate restock info
             foreach (ShopOffer oos in item.OutOfStockShops)
             {
-                string restockTxt = oos.RestockPerMonth > 0
-                    ? UiTextHelper.L($"每月初补 +{oos.RestockPerMonth}", $"+{oos.RestockPerMonth}/mo restock")
-                    : UiTextHelper.L("不定期/无自动补货", "No auto-restock");
+                string restockTxt = oos.Restock switch
+                {
+                    RestockKind.Monthly => UiTextHelper.L($"每月初补 +{oos.EffectiveRestockUnits}", $"+{oos.EffectiveRestockUnits}/mo restock"),
+                    RestockKind.AnnualSeldom => UiTextHelper.L("岁首稀货概率补货(1~2件)", "Annual Month-1 rare arrival (1-2)"),
+                    RestockKind.AnnualBook => UiTextHelper.L("岁首补书", "Annual Month-1 book restock"),
+                    RestockKind.Halted => UiTextHelper.L("商路受阻暂停补货", "Restock halted (disruption)"),
+                    RestockKind.DepletedFunds => UiTextHelper.L("掌柜资金耗尽暂不补货", "Shop funds depleted"),
+                    _ => UiTextHelper.L("无自动补货", "No auto-restock")
+                };
                 var ol = new Label
                 {
                     Text = UiTextHelper.L(
@@ -397,18 +489,20 @@ internal static class SourcingModal
             {
                 string travelTxt = g.TeleportAvailable
                     ? UiTextHelper.L($"传送{g.TeleportCostStones}s", $"TP {g.TeleportCostStones}s")
-                    : UiTextHelper.L($"{g.TravelDays}日", $"{g.TravelDays}d");
+                    : UiTextHelper.L($"{g.BestTotalDays}日", $"{g.BestTotalDays}d");
+                string capTxt = g.StockCapacity > 0 ? $"/{g.StockCapacity}" : "";
+                string regenTxt = g.DailyRegen > 0 ? UiTextHelper.L($" | 再生{g.DailyRegen:0.##}/日", $" | +{g.DailyRegen:0.##}/d") : "";
                 var gl = new Label
                 {
                     Text = UiTextHelper.L(
-                        $"    [采集] {g.CountyName}·{g.LocationName}·{g.SlotName} | 存{g.Stock} | 约{g.DailyRate:0.##}/日 | {g.AccessNote} | {travelTxt}",
-                        $"    [Gather] {g.CountyName}·{g.LocationName}·{g.SlotName} | Stock {g.Stock} | ~{g.DailyRate:0.##}/d | {g.AccessNote} | {travelTxt}")
+                        $"    [采集] {g.CountyName}·{g.LocationName}·{g.SlotName} | 存{g.Stock}{capTxt} | 约{g.DailyRate:0.##}/日{regenTxt} | {g.AccessNote} | {travelTxt}",
+                        $"    [Gather] {g.CountyName}·{g.LocationName}·{g.SlotName} | Stock {g.Stock}{capTxt} | ~{g.DailyRate:0.##}/d{regenTxt} | {g.AccessNote} | {travelTxt}")
                 };
                 UiType.Apply(gl, UiType.Tier.Caption);
                 _body.AddChild(gl);
             }
 
-            // Other sources (Beast, Garden, Ruins, Sect, Craftable)
+            // Other sources (Beast, Garden, Ruins, Sect, Craftable, etc.)
             foreach (OtherSourceEntry os in item.OtherSources)
             {
                 var osl = new Label { Text = $"    [{os.Label}] {os.Detail}" };
@@ -435,7 +529,8 @@ internal static class SourcingModal
                     altBtn.Pressed += () =>
                     {
                         var single = MaterialSourcingService.BuildSingleItemSummary(world, content, altId, item.Needed, ModConfig.Current.SourcingSortMode);
-                        Rebuild(host, world, content, single, onProtectionChanged, sort => MaterialSourcingService.BuildSingleItemSummary(world, content, altId, item.Needed, sort));
+                        Rebuild(host, world, content, single, onProtectionChanged,
+                            sort => MaterialSourcingService.BuildSingleItemSummary(world, content, altId, item.Needed, sort));
                     };
                     altRow.AddChild(altBtn);
                 }
@@ -486,7 +581,10 @@ internal static class SourcingModal
         };
         UiType.Apply(btn, UiType.Tier.Caption);
         InkSkin.VenueButton(btn);
-        if (active) btn.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
+        if (active)
+        {
+            btn.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
+        }
         return btn;
     }
 }

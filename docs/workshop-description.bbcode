@@ -1,29 +1,36 @@
 Non-cheating crafting quality-of-life and material planning mod for [b]Alchemy[/b], [b]Artificing[/b], [b]Talismans[/b], [b]Arrays[/b], [b]Gear Refining[/b], [b]Engraving[/b], and [b]Cave Upgrades[/b] (verified for game [b]V1.0.1[/b]). Everything the mod does is achievable through legitimate manual play—no altered odds, prices, or progression gates.
 
-[h2]What's New in v2.0.0[/h2]
+[h2]What's New in v2.1.0[/h2]
 [list]
-[*][b]Direct Mode Bar + Profit Mode + Quality Targets:[/b] Switch [b]Economy / Balanced / Quality / Profit[/b] directly on the crafting screen. Set minimum quality & probability targets (e.g., [i]Top >= 90%[/i]), hold [b]Shift[/b] on Fill Recipe to re-optimize the full tray, and see craftable batch counts. Vanilla [b]Save Mats[/b] works orthogonally to cap pieces to minimum.
-[*][b]Inventory-Independent Recipe Planner (Plan):[/b] Discover optimal recipes and worthwhile alternatives even for unowned materials, plan multi-batch quantities, explore all affixes & regional prefixes with live compatibility warnings, and apply owned plans straight to the tray.
-[*][b]Rich Outcome Previews & Gear Comparison (Preview):[/b] Preview [b]actual placed ingredients[/b] or proposed plans with guaranteed stat ranges / consumable scaling, exact quality & random line odds, equipped gear stat deltas, expected profit, and a 4-mode side-by-side comparison.
-[*][b]Individual Sourcing (F8) & Grouped Shopping Assistant:[/b] Press [b]F8[/b] on any hovered item tooltip, or use quick [b]Source[/b] buttons in the [b]Item Codex[/b], [b]Cave Upgrades[/b], [b]Refining[/b], and [b]Engraving[/b]. Groups routes by [i]County -> Location -> Vendor[/i] with teleport costs, overland travel days, restock info, Beast/Garden/Ruins/Sect/Craftable sources, and a copyable consolidated shopping checklist.
-[*][b]Strict Preservation & Correctness Fixes:[/b] Protected items and per-item reserves are never bypassed on fallback; strict output grades are never unexpectedly bumped; fragmented stock, Pareto quality states, and alternative shopping items are handled accurately.
+[*][b]Bulk & Most Stock Sourcing ([i]Most Stock / Cheapest / Closest / Fastest / Easiest[/i]):[/b] Find single-stop bulk vendors, deduplicate shared county market pools, compute [i]LocalBuyFactor[/i] & marginal scarcity prices, surface real gather stock & daily regen rates, respect discovery fog, and cover all V1.0.1 source types.
+[*][b]Interactive Bulk Lookup & Shopping Basket:[/b] Adjust target quantity with steppers on any single-item lookup, add items to a cross-screen [b]Shopping Basket[/b] with [i]Subtract Owned[/i], and get trade-off guidance (1-stop buy vs. multi-stop vs. gather) without display limits truncating the planner.
+[*][b]Market-Aware Mixed-Grade & Multi-Slot Optimization:[/b] Distinguishes base, buy/replacement, owned-opportunity, and missing-acquisition costs; exploits valid mixed-grade savings (e.g. G4+G1 for G2); jointly solves multi-slot Talismans/Meals & Batch recipes; and prefers higher-surplus materials on ties.
+[*][b]Realistic Obtainable-Now & Multi-Batch Planning:[/b] Respects actual purchasable/gatherable stock during ingredient selection and supports sequential multi-batch allocation.
+[*][b]Hotkey Conflict Resolved (F9):[/b] Hovered-item quick sourcing moved to [b]F9[/b] (customizable chord in [i]config.json[/i]), keeping the full suite conflict-free: [b]F6[/b] Crafting Optimizer, [b]F7[/b] Clear Choices, [b]F8[/b] Smarter Combat AI & QoL, [b]F9[/b] Hovered-Item Quick Source.
+[/list]
+
+[h2]Core Features[/h2]
+[list]
+[*][b]4 Optimization Modes + Quality Targets:[/b] [b]Economy / Balanced / Quality / Profit[/b] orthogonal to vanilla [b]Save Mats[/b], with minimum quality/probability targets, Shift+Fill full-tray re-optimization, and exact quality-multiplied sale/profit previews.
+[*][b]Inventory-Independent Recipe Planner & Previews:[/b] Explore affixes and regional prefixes, switch between Placed Tray and Proposed Plan, compare all 4 modes side-by-side, and compare against equipped gear.
+[*][b]Strict Material Preservation (F6):[/b] Protects Wonders, Rare materials in Economy mode, and per-item reserves across crafting and refining.
 [/list]
 
 [h2]Companion Mods & Source[/h2]
 [list]
-[*][b]Smarter Auto Combat & Auto-Chat / 智能自动战斗与自动闲谈:[/b] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3850344539]Steam Workshop[/url]
+[*][b]Smarter Combat AI & QoL / 智能战斗AI与便捷功能:[/b] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3850344539]Steam Workshop[/url]
 [*][b]Clear Choices / 明示抉择 — Outcome & Mechanic Previews:[/b] [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3852208722]Steam Workshop[/url]
 [*][b]Open Source (MIT):[/b] [url=https://github.com/lemon07r/guixu-crafting-optimizer]GitHub — source code & verification bench[/url]
 [/list]
 
 [hr][/hr]
-[h2]简体中文简介 (v2.0.0)[/h2]
-在不修改任何配方规则、成色概率、消耗或坊市价格的前提下，为[b]炼丹、炼器、符箓、阵法、重炼、刻纹与洞府升级[/b]提供合法的智能配料、跨库存配方筹算、结果预览、装备对比、珍材保护与寻材采购助手（适配版本 [b]V1.0.1[/b]）。
+[h2]简体中文简介 (v2.1.0)[/h2]
+在不修改任何配方规则、成色概率、消耗或坊市价格的前提下，为[b]炼丹、炼器、符箓、阵法、重炼、刻纹与洞府升级[/b]提供合法的智能配料、跨库存配方筹算、结果预览、装备对比、珍材保护与大宗寻材采购助手（适配版本 [b]V1.0.1[/b]）。
 [list]
-[*][b]四档直选策略（与原生「省料」正交叠加）：[/b]面板直接点选[b]省料 / 均衡 / 极品 / 收益[/b]，支持设置成色与概率下限（如 100% 或 ≥90% 顶阶）、Shift+一键放入整盘重配、以及当前库存可炼炉数统计。
-[*][b]跨库存配方筹算（筹算）：[/b]无需先凑齐材料即可推演最优方案与多炉用量，支持「当前可得」与「全图鉴推演」切换，自由探索未拥有产区前缀与副词条（自动提示互斥/协同），材料齐备可一键填入锻台。
-[*][b]仿原生结果预览与对比（预览）：[/b]清晰区分[b]必定属性/效果[/b]与[b]随机概率[/b]，支持「已放材料」与「筹算方案」切换、四模式横向对比、以及与当前穿戴装备的战力差值对比。
-[*][b]全域寻材与采购助手（F8 / 寻材）：[/b]悬停任意物品按 [b]F8[/b] 即可寻材，并在[b]万物谱、洞府升级、重炼、刻纹[/b]界面提供快捷入口；采购清单按[b]郡→地点→摊位[/b]分组，显示传送阵费用、陆行天数、售罄补货率与妖兽/灵兽园/秘境/自制途径，支持一键复制清单与单品保留量设置。
-[*][b]严格珍材保护与精度修复（F6）：[/b]炼制与重炼回退绝不绕过保护/保留设置；锁定品阶不再意外跳品；修复候选裁剪、帕累托状态与替代料重复计费等问题。
+[*][b]大宗寻材与「最多存货」模式：[/b]新增[b]最多存货/批量[/b]排序并校对省钱/最近/最快/最易语义；合并同郡共享货池，计算声望折扣与买涨边际价，展示真实采集存量与日再生率，补全 V1.0.1 全来源并严格遵守识物迷雾。
+[*][b]交互式批量寻材与购物车清单：[/b]单品寻材支持数量步进，跨界面[b]购物车清单[/b]支持扣除已有库存，完整保留全部候选地点供分站采购与替代料凑齐。
+[*][b]市场感知估价与混合品阶/多槽求解：[/b]区分目录价、购买补货价、已持机会成本与稀缺余量；自动挖掘跨阶降本（如四品+一品凑二品），联合求解多品阶槽符箓/灵膳与批量配方，同价优先消耗高盈余材料。
+[*][b]现实「当前可得」筹算与精确收益：[/b]筹算直接计入在售与可采存量，支持多炉顺序分配与精确成色售价计算。
+[*][b]全套模组快捷键零冲突（F9）：[/b]悬停万物寻材默认改用 [b]F9[/b]（支持组合键配置），与 F6 炼制筹算、F7 明示抉择、F8 智能战斗AI与便捷功能互不冲突。
 [/list]
 [b]开源地址（MIT）：[/b][url=https://github.com/lemon07r/guixu-crafting-optimizer]GitHub 仓库与源码[/url]

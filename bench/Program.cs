@@ -8,6 +8,7 @@ using CraftingOptimizer;
 using HarmonyLib;
 using Xgame.Application.Contracts;
 using Xgame.Application.Crafting;
+using Xgame.Application.World;
 using Xgame.Application.Items;
 using Xgame.Application.NewGame;
 using Xgame.Domain.Content;
@@ -78,6 +79,10 @@ internal static class Program
         VerifyRichPreviewAndCompare(catalog, world, crafter);
         VerifyRecipePlanner(catalog, world, crafter);
         VerifyEnhancedSourcingAndBasket(catalog, world);
+        VerifyFullCatalogLegalitySweep(catalog, world, crafter);
+        VerifyExactBruteForceOracle(catalog, world, crafter);
+        VerifyLatencyAndLateGameBenchmark(catalog, world, crafter);
+        VerifySourcingAndHotkeyRegressions(catalog, world);
 
         if (_failures > 0)
         {
@@ -485,6 +490,294 @@ internal static class Program
         var uses = MaterialValuer.UsesOf(catalog, shopItemId);
         Assert(uses != null, "UsesOf must return a MaterialUseSummary");
         Console.WriteLine($"  PASS: Grouped counties={single.GroupedShopping.Count}, Checklist len={checklist.Length}, Uses={uses!.TotalUses}.");
+    }
+
+    private static void VerifyFullCatalogLegalitySweep(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [13] Game-Rule Legality Sweep Across ALL PCK Forge Recipes ===");
+        var allMatStacks = catalog.Items.All
+            .Where(d => d.CanDiscard && d.CraftClass.Length > 0)
+            .Select(d => new ItemStack(d.Id, 20))
+            .ToList();
+        WorldCharacter richCrafter = crafter with { Possessions = allMatStacks };
+
+        int testedPlans = 0;
+        var recipes = catalog.CraftingRecipes.All.Where(r => !string.IsNullOrEmpty(r.ForgeClass)).ToList();
+        foreach (CraftingRecipeDefinition recipe in recipes)
+        {
+            ForgeModelDefinition forge = catalog.CraftModel.ForgeOf(recipe.CraftDiscipline) ?? catalog.CraftModel.ForgeRules;
+            ForgeKindDefinition? kind = forge.KindOf(recipe.ForgeClass);
+            if (kind == null) continue;
+
+            foreach (int tier in new[] { 0, 2 })
+            {
+                foreach (OptimizeMode mode in new[] { OptimizeMode.Economy, OptimizeMode.Profit })
+                {
+                    var req = new OptimizationRequest(
+                        world, richCrafter, catalog, recipe, Array.Empty<(string, int)>(),
+                        MaxDistinctSlots: 6, Mode: mode, TargetTier: tier, ToolTier: 5, CraftTier: 5,
+                        Commissioned: tier == 3, ComputeVanillaSavings: false, IgnoreProtection: true);
+                    OptimizationPlan plan = CraftOptimizer.Optimize(req);
+                    if (!plan.CanCraft) continue;
+                    testedPlans++;
+
+                    int rawTier = ForgeRules.TierOf(plan.Inputs, catalog.Items, forge, recipe.ForgeClass);
+                    Assert(rawTier == plan.RawTier, $"{recipe.Id}: RawTier mismatch {plan.RawTier} vs {rawTier}");
+                    var (bMin, bMax) = ForgeRules.BandFor(forge, recipe.ForgeClass, plan.Inputs, catalog.Items);
+                    int pieces = ForgeRules.Pieces(plan.Inputs);
+                    Assert(pieces >= bMin && pieces <= bMax, $"{recipe.Id}: Pieces {pieces} out of band [{bMin}..{bMax}]");
+                    Assert(plan.Inputs.Count <= 6, $"{recipe.Id}: DistinctCount {plan.Inputs.Count} > 6");
+
+                    if (kind.SlotList.Count > 0)
+                    {
+                        var fit = ForgeRules.Fit(kind, plan.Inputs, catalog.Items);
+                        Assert(fit.Ok, $"{recipe.Id} T{tier} {mode}: ForgeRules.Fit failed");
+                    }
+                    else
+                    {
+                        var gearLines = catalog.CombatModel.Gear ?? GearLinesDefinition.Empty;
+                        bool gateOk = ForgeRules.PassesGate(forge, recipe.ForgeClass, plan.Inputs, catalog.Items, gearLines);
+                        Assert(gateOk, $"{recipe.Id} T{tier} {mode}: ForgeRules.PassesGate failed");
+                    }
+
+                    if (!string.IsNullOrEmpty(plan.OutputItemId))
+                    {
+                        ItemDefinition? outItem = catalog.Items.Find(plan.OutputItemId);
+                        if (outItem != null && plan.Score != null)
+                        {
+                            double estSale = CraftOptimizer.EstimateExpectedSaleStones(outItem, catalog, plan.Score.Total, plan.HasCraftInsightPromotion, plan.Units, forge);
+                            double exactSale = 0.0;
+                            foreach (var kv in plan.QualityOdds)
+                            {
+                                if (kv.Key >= 1 && kv.Key <= 4)
+                                {
+                                    int qSell = MarketRules.SellPrice(outItem, catalog.EconomyModel, stack: new ItemStack(outItem.Id, 1, Quality: kv.Key));
+                                    exactSale += qSell * (kv.Value / 100.0) * plan.Units;
+                                }
+                            }
+                            Assert(Math.Abs(estSale - exactSale) < 1e-6, $"{recipe.Id}: Sale mismatch {estSale} vs {exactSale}");
+                        }
+                    }
+                }
+            }
+        }
+        Assert(testedPlans >= 150, $"Expected >= 150 valid plans in sweep, got {testedPlans}");
+        Console.WriteLine($"  PASS: {testedPlans} plans across {recipes.Count} real PCK recipes verified against ForgeRules & MarketRules.");
+    }
+
+    private static void VerifyExactBruteForceOracle(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [14] Exact Brute-Force Oracle (Mixed-Grade, Multi-Slot Talismans, Profit & Modes) ===");
+        ForgeModelDefinition forge = catalog.CraftModel.ForgeRules;
+
+        // Case A: Unslotted T2 sword with cheap G4 + G1 vs expensive G2
+        CraftingRecipeDefinition swordRecipe = catalog.CraftingRecipes.All.First(r => r.ForgeClass == "sword");
+        var gearLines = catalog.CombatModel.Gear ?? GearLinesDefinition.Empty;
+        var swordMains = forge.MainClassesOf("sword", gearLines);
+        var g1 = catalog.Items.All.Where(d => d.CanDiscard && d.Tier == 1 && swordMains.Contains(d.CraftClass, StringComparer.Ordinal) && d.Rarity != "wonder").OrderBy(d => d.BaseValueStones).First();
+        var g2 = catalog.Items.All.Where(d => d.CanDiscard && d.Tier == 2 && swordMains.Contains(d.CraftClass, StringComparer.Ordinal) && d.Rarity != "wonder").OrderByDescending(d => d.BaseValueStones).First();
+        var g4 = catalog.Items.All.Where(d => d.CanDiscard && d.Tier == 4 && swordMains.Contains(d.CraftClass, StringComparer.Ordinal) && d.Rarity != "wonder").OrderBy(d => d.BaseValueStones).First();
+        var wood1 = catalog.Items.All.Where(d => d.CanDiscard && d.Tier == 1 && ForgeRules.IsMaterial(d, forge) && !swordMains.Contains(d.CraftClass, StringComparer.Ordinal) && d.Rarity != "wonder").OrderBy(d => d.BaseValueStones).First();
+
+        var smallPool = new[] { g1, g2, g4, wood1 }.DistinctBy(d => d.Id).ToList();
+        var stacksA = smallPool.Select(d => new ItemStack(d.Id, 8)).ToList();
+        WorldCharacter ownerA = crafter with { Possessions = stacksA };
+
+        var marketA = new MarketValuationContext(world, catalog);
+        var reqA = new OptimizationRequest(world, ownerA, catalog, swordRecipe, Array.Empty<(string, int)>(),
+            MaxDistinctSlots: 4, Mode: OptimizeMode.Economy, TargetTier: 2, ToolTier: 5, CraftTier: 5,
+            ComputeVanillaSavings: false, IgnoreProtection: true, MarketContext: marketA);
+        OptimizationPlan planA = CraftOptimizer.Optimize(reqA);
+        Assert(planA.CanCraft && planA.ResolvedTier == 2, "Case A must craft T2 sword");
+
+        // Brute-force enumerate all valid 6..12 piece multisets over smallPool
+        double bestBfCost = double.PositiveInfinity;
+        var (bMin, bMax) = forge.BandOf("sword");
+        void EnumerateA(int idx, int[] counts, int sumPieces)
+        {
+            if (sumPieces > bMax) return;
+            if (idx == smallPool.Count)
+            {
+                if (sumPieces < bMin) return;
+                var list = new List<(string, int)>();
+                for (int i = 0; i < counts.Length; i++) if (counts[i] > 0) list.Add((smallPool[i].Id, counts[i]));
+                if (list.Count > 4) return;
+                int rt = ForgeRules.TierOf(list, catalog.Items, forge, "sword");
+                if (rt != 2) return;
+                if (!ForgeRules.PassesGate(forge, "sword", list, catalog.Items, gearLines)) return;
+                double c = MaterialValuer.TotalEffectiveCost(list, stacksA.ToDictionary(s => s.ItemId, s => s.Quantity), catalog, null, marketA, OptimizeMode.Economy);
+                var sc = ForgeRules.Score(list, 2, 5, 0, catalog.Items, forge, "sword", 0, 0);
+                CraftOptimizer.ComputeQualityStats(forge, catalog.ItemQuality, sc.Total, false, out _, out double wPct, out _, out _, out _);
+                double cpu = c / Math.Max(0.05, 1.0 - wPct / 100.0);
+                if (cpu < bestBfCost) bestBfCost = cpu;
+                return;
+            }
+            for (int c = 0; c <= Math.Min(8, bMax - sumPieces); c++)
+            {
+                counts[idx] = c;
+                EnumerateA(idx + 1, counts, sumPieces + c);
+            }
+        }
+        EnumerateA(0, new int[smallPool.Count], 0);
+        Assert(planA.CostPerSuccessUnit <= bestBfCost + 1e-4,
+            $"Unslotted G1+G4 T2 oracle mismatch: solverCostPerUnit={planA.CostPerSuccessUnit:F2} vs bruteForce={bestBfCost:F2}");
+
+        // Case B: Multi-tier=true slot Talisman targeting T2 (must NOT produce T1!)
+        CraftingRecipeDefinition? talRecipe = catalog.CraftingRecipes.All.FirstOrDefault(r =>
+        {
+            if (r.CraftDiscipline != "符箓") return false;
+            var fk = catalog.CraftModel.TalismanForge?.KindOf(r.ForgeClass);
+            return fk != null && !fk.FixedTier && !fk.Batch && fk.SlotList.Count(s => s.Tier) >= 3;
+        });
+        Assert(talRecipe != null, "Need a multi-tier-slot talisman recipe");
+        var talForge = catalog.CraftModel.TalismanForge!;
+        var talKind = talForge.KindOf(talRecipe!.ForgeClass)!;
+        var talStacks = new List<ItemStack>();
+        foreach (var sl in talKind.SlotList)
+        {
+            foreach (int t in new[] { 1, 2, 3, 4 })
+            {
+                var mat = catalog.Items.All.FirstOrDefault(d => d.CanDiscard && d.Tier == t && sl.Accepts(d) && d.Rarity == "common");
+                if (mat != null && talStacks.All(s => s.ItemId != mat.Id))
+                {
+                    talStacks.Add(new ItemStack(mat.Id, 10));
+                }
+            }
+        }
+        WorldCharacter ownerB = crafter with { Possessions = talStacks };
+        OptimizationPlan planB = CraftOptimizer.Optimize(new OptimizationRequest(
+            world, ownerB, catalog, talRecipe, Array.Empty<(string, int)>(),
+            MaxDistinctSlots: 6, Mode: OptimizeMode.Economy, TargetTier: 2, ToolTier: 5, CraftTier: 5,
+            ComputeVanillaSavings: false, IgnoreProtection: true));
+        Assert(planB.CanCraft && planB.ResolvedTier == 2,
+            $"Multi-slot T2 Talisman must resolve to Tier 2, got T{planB.ResolvedTier}");
+
+        // Case C: Batch Talisman (talisman.ink) targeting T2
+        CraftingRecipeDefinition? batchTal = catalog.CraftingRecipes.All.FirstOrDefault(r =>
+            r.CraftDiscipline == "符箓" && (talForge.KindOf(r.ForgeClass)?.Batch ?? false) && !(talForge.KindOf(r.ForgeClass)?.FixedTier ?? false));
+        if (batchTal != null)
+        {
+            var bKind = talForge.KindOf(batchTal.ForgeClass)!;
+            var bStacks = new List<ItemStack>();
+            foreach (var sl in bKind.SlotList)
+            {
+                foreach (int t in new[] { 1, 2, 3 })
+                {
+                    var mat = catalog.Items.All.FirstOrDefault(d => d.CanDiscard && d.Tier == t && sl.Accepts(d));
+                    if (mat != null && bStacks.All(s => s.ItemId != mat.Id)) bStacks.Add(new ItemStack(mat.Id, 10));
+                }
+            }
+            OptimizationPlan planC = CraftOptimizer.Optimize(new OptimizationRequest(
+                world, crafter with { Possessions = bStacks }, catalog, batchTal, Array.Empty<(string, int)>(),
+                MaxDistinctSlots: 6, Mode: OptimizeMode.Economy, TargetTier: 2, ToolTier: 5, CraftTier: 5,
+                ComputeVanillaSavings: false, IgnoreProtection: true));
+            Assert(planC.CanCraft && planC.ResolvedTier == 2, $"Batch Talisman T2 must resolve to T2, got T{planC.ResolvedTier}");
+        }
+
+        Console.WriteLine($"  PASS: Brute-force oracle matched (G1+G4 T2 cost={planA.TotalEffectiveCost:F1}), Multi-slot T2 Talisman=T{planB.ResolvedTier}.");
+    }
+
+    private static void VerifyLatencyAndLateGameBenchmark(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [15] Late-Game Inventory Latency & Savings Benchmark ===");
+        var lateGameMats = catalog.Items.All
+            .Where(d => d.CanDiscard && d.CraftClass.Length > 0 && d.Tier <= 5)
+            .Take(100)
+            .Select((d, i) => new ItemStack(d.Id, 5 + (i % 15)))
+            .ToList();
+        WorldCharacter richOwner = crafter with { Possessions = lateGameMats };
+        var recipes = catalog.CraftingRecipes.All.Where(r => !string.IsNullOrEmpty(r.ForgeClass)).Take(20).ToList();
+
+        // Warmup
+        CraftOptimizer.Optimize(new OptimizationRequest(world, richOwner, catalog, recipes[0], Array.Empty<(string, int)>(), 6, OptimizeMode.Balanced, 2, 5, 5));
+
+        var timesMs = new List<double>();
+        int savingsCount = 0;
+        double totalPctSaved = 0;
+        foreach (CraftingRecipeDefinition r in recipes)
+        {
+            var req = new OptimizationRequest(world, richOwner, catalog, r, Array.Empty<(string, int)>(), 6, OptimizeMode.Economy, 2, 5, 5, ComputeVanillaSavings: true);
+            var sw = Stopwatch.StartNew();
+            OptimizationPlan plan = CraftOptimizer.Optimize(req);
+            sw.Stop();
+            timesMs.Add(sw.Elapsed.TotalMilliseconds);
+            if (plan.CanCraft && plan.VanillaBaseCost > 0 && plan.TotalBaseCost <= plan.VanillaBaseCost)
+            {
+                savingsCount++;
+                totalPctSaved += (plan.VanillaBaseCost - plan.TotalBaseCost) * 100.0 / plan.VanillaBaseCost;
+            }
+        }
+        timesMs.Sort();
+        double p50 = timesMs[timesMs.Count / 2];
+        double p95 = timesMs[(int)(timesMs.Count * 0.95)];
+        double max = timesMs[^1];
+        Assert(p50 < 10.0 && p95 < 60.0, $"Late-game Optimize latency too high: p50={p50:F2}ms, p95={p95:F2}ms");
+        Console.WriteLine($"  PASS: 100-item inventory x {recipes.Count} recipes: p50={p50:F2}ms, p95={p95:F2}ms, max={max:F2}ms; avg base savings={(savingsCount > 0 ? totalPctSaved / savingsCount : 0):F1}%.");
+    }
+
+    private static void VerifySourcingAndHotkeyRegressions(IContentCatalog catalog, WorldSnapshot world)
+    {
+        Console.WriteLine("\n=== [16] Sourcing & Hotkey Regressions (Full Gather Nodes, Closest Local, Most Stock, Chord Parser) ===");
+        ModConfig.Current.RevealUndiscoveredSources = true;
+
+        // 1. Verify full gather nodes report Stock == StockCapacity (NOT 0 when GatherStocks lacks the key)
+        var gatherSlot = catalog.LocationInteriors
+            .Where(i => world.CountyIds.Contains(CountyRef.Of(i.LocationId) ?? "", StringComparer.Ordinal))
+            .SelectMany(i => i.Slots.Select(s => (Loc: i.LocationId, Slot: s)))
+            .FirstOrDefault(x => x.Slot.ActionList.Contains("facility.gather")
+                && !string.IsNullOrEmpty(x.Slot.YieldItemId)
+                && x.Slot.StockMax > 0
+                && GatherAccessRules.Of(catalog, world, world.PlayerCharacter, x.Slot, x.Loc).Kind == GatherAccessKind.Open
+                && (!GatherRules.UsesTimedGathering(x.Slot, catalog.Items)
+                    || GatherRules.DailyRate(x.Slot, x.Slot.YieldItemId!, 0, world.PlayerCharacter, catalog.Items, 0, catalog.CraftModel) > 0));
+        if (gatherSlot.Slot != null)
+        {
+            var gSum = MaterialSourcingService.BuildSingleItemSummary(world, catalog, gatherSlot.Slot.YieldItemId!, 5, "most_stock");
+            Assert(gSum.Items.Count == 1 && gSum.Items[0].Gathers.Any(g => g.Stock > 0),
+                "Full gather node with absent GatherStocks key must report Stock > 0");
+        }
+
+        // 2. Verify local 0-day shop beats remote 0-day teleport shop in 'closest' mode
+        string playerLoc = world.PlayerCharacter.LocationId;
+        var localShopSlot = catalog.LocationInteriors
+            .Where(i => i.LocationId == playerLoc)
+            .SelectMany(i => i.Slots)
+            .FirstOrDefault(s => s.ActionList.Contains("trade.buy") && s.ShopStock.Count > 0);
+        if (localShopSlot != null)
+        {
+            string localItem = localShopSlot.ShopStock[0].ItemId;
+            var closestSum = MaterialSourcingService.BuildSingleItemSummary(world, catalog, localItem, 1, "closest");
+            if (closestSum.Items.Count == 1 && closestSum.Items[0].Shops.Count > 0)
+            {
+                ShopOffer top = closestSum.Items[0].Shops[0];
+                Assert(top.BestTotalDays == 0 && !top.TeleportAvailable,
+                    "Closest mode must rank free 0-day local shop ahead of paid teleport shops");
+            }
+        }
+
+        // 3. Verify Most Stock mode ranks highest-stock (and sufficient-stock) shop first
+        string bulkItem = catalog.LocationInteriors
+            .SelectMany(i => i.Slots)
+            .Where(s => s.ActionList.Contains("trade.buy"))
+            .SelectMany(s => s.ShopStock)
+            .Select(e => e.ItemId)
+            .First();
+        var bulkSum = MaterialSourcingService.BuildSingleItemSummary(world, catalog, bulkItem, 3, "most_stock");
+        if (bulkSum.Items.Count == 1 && bulkSum.Items[0].Shops.Count >= 2)
+        {
+            var s0 = bulkSum.Items[0].Shops[0];
+            var s1 = bulkSum.Items[0].Shops[1];
+            Assert(s0.Stock >= 3 || s0.Stock >= s1.Stock, "most_stock must prioritize sufficient / highest stock");
+        }
+
+        // 4. Verify Hotkey chord parser & non-F8 default for SourceHotkey
+        var hk = CraftingOptimizerMod.ParseHotkey("Shift+F6", new CraftingOptimizerMod.HotkeyBinding(Godot.Key.F6, false, false, false, "F6"));
+        Assert(hk.Shift && !hk.Ctrl && hk.Key == Godot.Key.F6 && hk.Label == "Shift+F6", "Chord parser must support Shift+F6");
+        Assert(ModConfig.Current.SourceHotkey == "F9", "Default SourceHotkey must be F9 (no F8 collision)");
+        Assert(ModConfig.NormalizeSortMode("bulk") == "most_stock", "NormalizeSortMode must map bulk -> most_stock");
+
+        ModConfig.Current.RevealUndiscoveredSources = false;
+        Console.WriteLine("  PASS: Full gather stock, Closest local priority, Most Stock bulk, and Hotkey chord parser verified.");
     }
 
     private static int VerifyAllThreeModsLoader()

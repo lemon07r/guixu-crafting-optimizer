@@ -5,6 +5,7 @@ using System.Linq;
 using Xgame.Application.Contracts;
 using Xgame.Application.Crafting;
 using Xgame.Application.Items;
+using Xgame.Application.World;
 using Xgame.Domain.Content;
 using Xgame.Domain.World;
 
@@ -27,11 +28,122 @@ public sealed record MaterialValueBreakdown(
     int UsefulnessCount,
     bool IsBuyable,
     bool IsRenewable,
-    bool IsSpecialty);
+    bool IsSpecialty,
+    double BuyReplacementCost = 0.0,
+    double OwnedOpportunityCost = 0.0);
+
+public sealed class MarketValuationContext
+{
+    private readonly WorldSnapshot? _world;
+    private readonly IContentCatalog _content;
+    private readonly ConcurrentDictionary<string, ItemAcquisitionSnapshot> _acqCache = new(StringComparer.Ordinal);
+    private readonly IReadOnlyDictionary<string, int>? _ownedUsableOverride;
+    private readonly IReadOnlyDictionary<string, double>? _missingCostOverride;
+
+    public MarketValuationContext(
+        WorldSnapshot? world,
+        IContentCatalog content,
+        IReadOnlyDictionary<string, int>? ownedUsableOverride = null,
+        IReadOnlyDictionary<string, double>? missingCostOverride = null)
+    {
+        _world = world;
+        _content = content;
+        _ownedUsableOverride = ownedUsableOverride;
+        _missingCostOverride = missingCostOverride;
+    }
+
+    public ItemAcquisitionSnapshot? GetAcquisition(string itemId)
+    {
+        if (_world == null || string.IsNullOrEmpty(itemId)) return null;
+        return _acqCache.GetOrAdd(itemId, id => MaterialSourcingService.InspectAcquisition(_world, _content, id, includeUndiscovered: false));
+    }
+
+    public double GetUnitCost(ItemDefinition item, int ownedUsable, string? targetSpecialtyId, OptimizeMode mode)
+    {
+        ItemAcquisitionSnapshot? acq = GetAcquisition(item.Id);
+
+        // 1. Base & Buy/Replacement Cost
+        double baseVal = Math.Max(1, item.BaseValueStones);
+        int catalogBuy = Math.Max(1, MarketRules.BuyPrice(item, _content.EconomyModel));
+        int catalogSell = Math.Max(1, MarketRules.SellPrice(item, _content.EconomyModel));
+
+        bool hasLiveVendor = acq != null && acq.BestUnitBuyPrice < int.MaxValue && acq.TotalShopStock > 0;
+        double liveBuy = hasLiveVendor ? acq!.BestUnitBuyPrice : catalogBuy;
+
+        // 2. Scarcity & Renewability (live world aware when world != null, catalog fallback otherwise)
+        IReadOnlyList<ItemSourceKind> staticSources = ItemSources.Of(_content, item.Id);
+        bool staticShop = staticSources.Contains(ItemSourceKind.Shop);
+        bool staticGather = staticSources.Contains(ItemSourceKind.Gather) || staticSources.Contains(ItemSourceKind.Garden);
+
+        double scarcityFactor;
+        if (acq != null)
+        {
+            if (hasLiveVendor && acq.TotalShopStock >= 5) scarcityFactor = 1.0;
+            else if (hasLiveVendor || acq.HasOpenGather) scarcityFactor = 1.15;
+            else if (acq.HasKnownVendor || acq.TotalGatherStock > 0) scarcityFactor = 1.35;
+            else if (!staticShop && !staticGather) scarcityFactor = 2.0;
+            else scarcityFactor = 1.65;
+        }
+        else
+        {
+            scarcityFactor = (!staticShop && !staticGather) ? 2.0 : (!staticShop && staticGather) ? 1.25 : 1.0;
+        }
+
+        double rarityFactor = item.Rarity switch
+        {
+            "wonder" => 6.5,
+            "rare" => 2.0,
+            _ => 1.0
+        };
+
+        double specialtyFactor = 1.0;
+        GearSpecialtyDefinition? spec = GearSpecialtyRules.OfMaterial(_content.CombatModel.Gear ?? GearLinesDefinition.Empty, item.Id);
+        if (spec != null && !string.Equals(spec.Id, targetSpecialtyId, StringComparison.Ordinal))
+        {
+            specialtyFactor = 1.4;
+        }
+
+        MaterialUseSummary uses = MaterialValuer.UsesOf(_content, item.Id);
+        double upgradePenalty = uses.CaveUpgrades.Count > 0 ? 0.15 : 0.0;
+        double engravePenalty = uses.EngravingTiers.Count > 0 ? 0.10 : 0.0;
+        double recipePenalty = 0.035 * Math.Min(uses.RecipeNames.Count, 6);
+        double forgePenalty = 0.015 * Math.Min(uses.ForgeClasses.Count, 4);
+        double useFactor = 1.0 + recipePenalty + forgePenalty + upgradePenalty + engravePenalty;
+
+        // 3. Owned opportunity cost vs Acquisition/Replacement cost
+        if (_ownedUsableOverride != null && _ownedUsableOverride.TryGetValue(item.Id, out int realOwnedUsable))
+        {
+            // Planner mode: if item isn't owned in real inventory, price it at actual acquisition cost!
+            if (realOwnedUsable <= 0)
+            {
+                double acqCost = _missingCostOverride != null && _missingCostOverride.TryGetValue(item.Id, out double mc)
+                    ? mc
+                    : liveBuy;
+                return Math.Max(1.0, acqCost * rarityFactor * specialtyFactor * (scarcityFactor > 1.3 ? 1.15 : 1.0));
+            }
+        }
+
+        if (mode == OptimizeMode.Profit)
+        {
+            // Profit mode evaluates true economic cost:
+            // Easily replaceable / buyable items cost ~sell/replacement blend; scarce non-buyables carry scarcity premium.
+            double economicBase = hasLiveVendor
+                ? Math.Min(liveBuy, Math.Max(catalogSell, baseVal * 0.85))
+                : catalogSell * scarcityFactor;
+            return Math.Max(1.0, economicBase * (item.Rarity == "wonder" ? 3.5 : item.Rarity == "rare" ? 1.4 : 1.0) * specialtyFactor);
+        }
+
+        // Owned opportunity cost scales from liquidation/replacement floor up by rarity, scarcity, and multi-usefulness.
+        double oppBase = hasLiveVendor
+            ? Math.Min(liveBuy, Math.Max(catalogSell, baseVal))
+            : Math.Max(baseVal, catalogSell) * scarcityFactor;
+
+        return Math.Max(1.0, oppBase * rarityFactor * specialtyFactor * useFactor);
+    }
+}
 
 public static class MaterialValuer
 {
-    private static readonly ConcurrentDictionary<string, double> ScarcityCache = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, MaterialUseSummary> UseCache = new(StringComparer.Ordinal);
 
     public static MaterialUseSummary UsesOf(IContentCatalog content, string itemId)
@@ -124,14 +236,20 @@ public static class MaterialValuer
         ItemDefinition item,
         int ownedQty,
         IContentCatalog content,
-        string? targetSpecialtyId = null)
+        string? targetSpecialtyId = null,
+        MarketValuationContext? market = null)
     {
         IReadOnlyList<ItemSourceKind> sources = ItemSources.Of(content, item.Id);
         bool hasShop = sources.Contains(ItemSourceKind.Shop);
         bool hasGather = sources.Contains(ItemSourceKind.Gather) || sources.Contains(ItemSourceKind.Garden);
         GearSpecialtyDefinition? spec = GearSpecialtyRules.OfMaterial(content.CombatModel.Gear ?? GearLinesDefinition.Empty, item.Id);
         MaterialUseSummary uses = UsesOf(content, item.Id);
-        double eff = EffectiveCost(item, ownedQty, content, targetSpecialtyId);
+        double eff = EffectiveCost(item, ownedQty, content, targetSpecialtyId, market, OptimizeMode.Balanced);
+        double buyCost = market?.GetAcquisition(item.Id) is ItemAcquisitionSnapshot acq && acq.BestUnitBuyPrice < int.MaxValue
+            ? acq.BestUnitBuyPrice
+            : MarketRules.BuyPrice(item, content.EconomyModel);
+        double oppCost = EffectiveCost(item, ownedQty, content, targetSpecialtyId, market, OptimizeMode.Economy);
+
         return new MaterialValueBreakdown(
             item.Id,
             Math.Max(0, item.BaseValueStones),
@@ -139,48 +257,26 @@ public static class MaterialValuer
             uses.TotalUses,
             hasShop,
             hasShop || hasGather,
-            spec != null);
+            spec != null,
+            buyCost,
+            oppCost);
     }
 
     public static double EffectiveCost(
         ItemDefinition item,
         int ownedQty,
         IContentCatalog content,
-        string? targetSpecialtyId = null)
+        string? targetSpecialtyId = null,
+        MarketValuationContext? market = null,
+        OptimizeMode mode = OptimizeMode.Balanced)
     {
-        double baseVal = Math.Max(1, item.BaseValueStones);
-
-        double rarityFactor = item.Rarity switch
+        int reserve = ModConfig.Current.GetReserveFor(item.Id);
+        int usableSurplus = Math.Max(0, ownedQty - reserve);
+        if (market != null)
         {
-            "wonder" => 8.0,
-            "rare" => 2.2,
-            _ => 1.0
-        };
-
-        double scarcityFactor = ScarcityCache.GetOrAdd(item.Id, id =>
-        {
-            IReadOnlyList<ItemSourceKind> sources = ItemSources.Of(content, id);
-            bool hasShop = sources.Contains(ItemSourceKind.Shop);
-            bool hasGather = sources.Contains(ItemSourceKind.Gather) || sources.Contains(ItemSourceKind.Garden);
-            if (!hasShop && !hasGather) return 2.0;
-            if (!hasShop && hasGather) return 1.25;
-            return 1.0;
-        });
-
-        double specialtyFactor = 1.0;
-        GearSpecialtyDefinition? spec = GearSpecialtyRules.OfMaterial(content.CombatModel.Gear ?? GearLinesDefinition.Empty, item.Id);
-        if (spec != null && !string.Equals(spec.Id, targetSpecialtyId, StringComparison.Ordinal))
-        {
-            specialtyFactor = 1.4;
+            return market.GetUnitCost(item, usableSurplus, targetSpecialtyId, mode);
         }
-
-        MaterialUseSummary uses = UsesOf(content, item.Id);
-        double upgradePenalty = uses.CaveUpgrades.Count > 0 ? 0.15 : 0.0;
-        double useFactor = 1.0 + 0.04 * Math.Min(uses.RecipeNames.Count, 6) + upgradePenalty;
-
-        double stockFactor = ownedQty >= 12 ? 0.92 : ownedQty <= 2 ? 1.15 : 1.0;
-
-        return baseVal * rarityFactor * scarcityFactor * specialtyFactor * useFactor * stockFactor;
+        return new MarketValuationContext(null, content).GetUnitCost(item, usableSurplus, targetSpecialtyId, mode);
     }
 
     public static int AvailableCount(
@@ -222,7 +318,7 @@ public static class MaterialValuer
 
         int reserved = config.GetReserveFor(item.Id);
         int usable = Math.Max(placedQty, ownedQty - reserved);
-        if (usable < ownedQty && usable == placedQty)
+        if (usable < ownedQty && reserved > 0)
         {
             blockedByProtection = true;
         }
@@ -244,7 +340,9 @@ public static class MaterialValuer
         IEnumerable<(string ItemId, int Quantity)> inputs,
         IReadOnlyDictionary<string, int> ownedByItem,
         IContentCatalog content,
-        string? targetSpecialtyId = null)
+        string? targetSpecialtyId = null,
+        MarketValuationContext? market = null,
+        OptimizeMode mode = OptimizeMode.Balanced)
     {
         double sum = 0;
         foreach (var (id, qty) in inputs)
@@ -252,7 +350,7 @@ public static class MaterialValuer
             if (qty <= 0) continue;
             ItemDefinition? def = content.Items.Find(id);
             if (def == null) continue;
-            sum += EffectiveCost(def, ownedByItem.GetValueOrDefault(id), content, targetSpecialtyId) * qty;
+            sum += EffectiveCost(def, ownedByItem.GetValueOrDefault(id), content, targetSpecialtyId, market, mode) * qty;
         }
         return sum;
     }

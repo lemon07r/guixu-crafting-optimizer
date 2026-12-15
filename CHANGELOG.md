@@ -1,0 +1,21 @@
+# Changelog
+
+## v2.1.0 (game 1.0.1)
+
+- **Bulk & Most Stock Material Sourcing (`最多存货 / 批量`)**:
+  - Added explicit **Most Stock / Bulk** (`most_stock`) sorting mode alongside audited **Cheapest**, **Closest**, **Fastest**, and **Easiest** modes so each mode matches its name and trade-offs.
+  - Fixed shared county market pool deduplication (`MarketPoolDefinition.PoolIdOf`), local buyer reputation factors (`LocalBuyFactor`), and marginal scarcity pricing (`BuyUnitsAt`).
+  - Added real `SourceKnowledge` fog-of-war respect, `special.*` location reachability, `GatherRules.Available` / `StockCapacity` + `HarvestBonusPct` + `FieldTending.HarvestSpeed` + daily regen rates, `RestockKind` classifications, and 8 missing V1.0.1 `ItemSourceKind` labels.
+  - Removed premature display slicing from the consolidated shopping planner so alternative-item spillover, county consolidation, and shortfall trade-offs work across all vendors.
+  - Added interactive quantity steppers for single-item lookup and a world-keyed **Shopping Basket** with `Subtract Owned` toggle and per-item removal.
+- **Market-Aware Valuation & Mixed-Grade / Multi-Slot Solver**:
+  - Replaced static scarcity heuristics with `MarketValuationContext`, distinguishing base catalog value, live buy/replacement cost, owned-material opportunity cost, and missing-item acquisition cost (plus `EngravingTiers` and `ForgeClasses` utility).
+  - Jointly enumerates multiple `tier=true` slots for Talismans and Meals, supports Batch/0-fill-slot recipes, resolves actual output tier when `TargetTier == 0`, skips phantom quality DP on non-quality-bearing outputs, and computes exact `Quality=q` `MarketRules.SellPrice`.
+  - Added additive `DepletionPenalty` tie-breaking to prefer consuming higher-surplus materials when costs and quality are tied.
+  - Upgraded `ObtainableNow` recipe planning to use realistic purchasable/gatherable stock and acquisition-cost-aware ingredient selection, plus sequential multi-batch allocation.
+- **Suite Hotkey Alignment (`F9`)**:
+  - Moved hovered-item quick sourcing from `F8` to `F9` (`sourceHotkey: "F9"` with chord support such as `Shift+F9`, `Ctrl+Shift+S`) to eliminate conflict with *Smarter Combat AI & QoL* (`F8`), keeping the full suite conflict-free (`F6` Crafting Optimizer, `F7` Clear Choices, `F8` Smarter Combat AI & QoL, `F9` Hovered-Item Quick Source).
+
+## v2.0.1 (game 1.0.1)
+
+- Initial V1.0.1 release with 4-mode optimizer, quality targets, recipe planner, outcome previews, and grouped material sourcing.

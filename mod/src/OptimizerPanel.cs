@@ -75,7 +75,7 @@ internal static class OptimizerPanel
 
         var title = new Label
         {
-            Text = UiTextHelper.L("炼制筹算 — 设置与珍材保护 (F6)", "Crafting Optimizer — Settings & Preservation (F6)"),
+            Text = UiTextHelper.L($"炼制筹算 — 设置与珍材保护 ({CraftingOptimizerMod.MainHotkeyLabel})", $"Crafting Optimizer — Settings & Preservation ({CraftingOptimizerMod.MainHotkeyLabel})"),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -218,7 +218,7 @@ internal static class OptimizerPanel
             () => cfg.ShowProfitEstimate, v => cfg.ShowProfitEstimate = v);
         AddToggle(host, world, content, UiTextHelper.L("寻材卡片显示材料用途（配方/升级/刻纹）", "Show Material Uses in Sourcing"),
             () => cfg.ShowMaterialUses, v => cfg.ShowMaterialUses = v);
-        AddToggle(host, world, content, UiTextHelper.L("悬停物品按 F8 快速寻材", "Press F8 on Hovered Item to Source"),
+        AddToggle(host, world, content, UiTextHelper.L($"悬停物品按 {CraftingOptimizerMod.SourceHotkeyLabel} 快速寻材", $"Press {CraftingOptimizerMod.SourceHotkeyLabel} on Hovered Item to Source"),
             () => cfg.EnableHoveredItemSourceHotkey, v => cfg.EnableHoveredItemSourceHotkey = v);
         AddToggle(host, world, content, UiTextHelper.L("寻材显示未发现的坊市与采集点", "Reveal Undiscovered Sources in Sourcing"),
             () => cfg.RevealUndiscoveredSources, v => cfg.RevealUndiscoveredSources = v);

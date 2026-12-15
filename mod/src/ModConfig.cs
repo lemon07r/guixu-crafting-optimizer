@@ -44,12 +44,13 @@ public sealed class ModConfig
     public int MinQualityChancePct { get; set; } = 100; // 1..100
     public bool FullTrayReoptimize { get; set; } = false;
     public bool StrictTargets { get; set; } = false;
-    public string SourcingSortMode { get; set; } = "cheapest"; // cheapest, closest, fastest, easiest
+    public string SourcingSortMode { get; set; } = "cheapest"; // cheapest, most_stock, closest, fastest, easiest
     public Dictionary<string, int> PerItemReserves { get; set; } = new(StringComparer.Ordinal);
     public bool ShowProfitEstimate { get; set; } = true;
     public bool ShowMaterialUses { get; set; } = true;
     public bool ShowPlacedPreviewCard { get; set; } = true;
     public bool EnableHoveredItemSourceHotkey { get; set; } = true;
+    public string SourceHotkey { get; set; } = "F9";
 
     public static ModConfig Load(string modRoot)
     {
@@ -85,6 +86,9 @@ public sealed class ModConfig
 
     public static string NormalizeSortMode(string? mode) => mode?.Trim().ToLowerInvariant() switch
     {
+        "most_stock" => "most_stock",
+        "moststock" => "most_stock",
+        "bulk" => "most_stock",
         "closest" => "closest",
         "fastest" => "fastest",
         "easiest" => "easiest",

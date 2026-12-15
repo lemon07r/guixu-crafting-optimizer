@@ -360,8 +360,7 @@ internal static class CraftingUiPatches
         try
         {
             if (content.CraftModel.Refine is not GearRefineDefinition) return;
-            int itemTier = content.Items.Find(stack.ItemId)?.Tier ?? 1;
-            int matTier = kind == GearRefineKind.TierUp ? itemTier + 1 : itemTier;
+            int matTier = GearRefineRules.MaterialTier(kind, GearRefineRules.TierOf(stack, content.Items.Find(stack.ItemId)));
             int needed = __result.Sum(x => x.Quantity);
             __result = CraftOptimizer.FilterRefineMaterials(person, content, matTier, needed, __result);
         }
@@ -524,13 +523,13 @@ internal static class CraftingUiPatches
             srcBtn.Text = ShoppingBasket.Count > 0
                 ? UiTextHelper.L($"寻材({ShoppingBasket.Count})", $"Source({ShoppingBasket.Count})")
                 : UiTextHelper.L("寻材", "Source");
-            cfgBtn.Text = "F6";
+            cfgBtn.Text = CraftingOptimizerMod.MainHotkeyLabel;
             PatchUtil.SetTooltip(planBtn, UiTextHelper.L("配方筹算规划", "Optimal Recipe Planner"),
                 UiTextHelper.L("跨库存推演最优配方、对比替代方案与缺料寻材", "Plan optimal recipes beyond current inventory"));
             PatchUtil.SetTooltip(srcBtn, UiTextHelper.L("寻材与采购清单", "Material Sourcing"),
                 UiTextHelper.L("查看缺料坊市、传送/路程、采集点与采购清单", "View shops, travel/teleport, gather sites & shopping list"));
             PatchUtil.SetTooltip(cfgBtn, UiTextHelper.L("炼制筹算设置", "Optimizer Settings"),
-                UiTextHelper.L("打开设置、成色目标与珍材保护 (F6)", "Open settings, quality target & material protection (F6)"));
+                UiTextHelper.L($"打开设置、成色目标与珍材保护 ({CraftingOptimizerMod.MainHotkeyLabel})", $"Open settings, quality target & material protection ({CraftingOptimizerMod.MainHotkeyLabel})"));
         }
         catch (Exception ex)
         {
