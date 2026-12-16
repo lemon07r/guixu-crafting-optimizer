@@ -776,8 +776,15 @@ internal static class Program
         Assert(ModConfig.Current.SourceHotkey == "F9", "Default SourceHotkey must be F9 (no F8 collision)");
         Assert(ModConfig.NormalizeSortMode("bulk") == "most_stock", "NormalizeSortMode must map bulk -> most_stock");
 
+        // 5. Verify v1.0.2 EngravingRules.PatternLocked & RecipeBooks.IsAlwaysRequired / RecipeCapOf
+        Assert(EngravingRules.PatternLocked(new ItemStack("item.rootless_blunt_sword", 1)),
+            "v1.0.2 PatternLocked must lock item.rootless_blunt_sword");
+        Assert(!EngravingRules.PatternLocked(new ItemStack("item.iron_sword", 1)),
+            "Normal items must not be PatternLocked");
+        Assert(catalog.CraftModel.RecipeBooks != null, "RecipeBooksDefinition must exist in catalog");
+
         ModConfig.Current.RevealUndiscoveredSources = false;
-        Console.WriteLine("  PASS: Full gather stock, Closest local priority, Most Stock bulk, and Hotkey chord parser verified.");
+        Console.WriteLine("  PASS: Full gather stock, Closest local priority, Most Stock bulk, Hotkey chord parser, and v1.0.2 checks verified.");
     }
 
     private static int VerifyAllThreeModsLoader()

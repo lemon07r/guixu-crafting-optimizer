@@ -174,6 +174,22 @@ public static class CraftOptimizer
 
         int craftTier = req.CraftTier > 0 ? req.CraftTier : req.Owner.TierOf(req.Recipe.CraftDiscipline);
         int effectiveCraftCap = req.Commissioned ? 9 : Math.Max(1, craftTier);
+        var warnings = new List<string>();
+        if (!req.Commissioned && RecipeBooks.IsPlayer(req.Owner))
+        {
+            ItemDefinition? prefItem = !string.IsNullOrEmpty(req.PreferredOutputId) ? content.Items.Find(req.PreferredOutputId) : null;
+            int recipeCap = new CraftingService(content).RecipeCapOf(req.Owner, req.Recipe, prefItem);
+            if (recipeCap == 0)
+            {
+                warnings.Add(UiTextHelper.L(
+                    "尚未习得此配方必需的图纸/方子，当前炼制将会成废。",
+                    "Recipe book required for this recipe is not yet learned (will produce waste)."));
+            }
+            else if (recipeCap > 0 && recipeCap < effectiveCraftCap)
+            {
+                effectiveCraftCap = recipeCap;
+            }
+        }
         int aptitude = req.Aptitude > 0 ? req.Aptitude : req.Owner.Profile.CraftAptitudes.GetValueOrDefault(req.Recipe.CraftDiscipline);
         int affinity = req.AffinityScore > 0 ? req.AffinityScore : CraftAffinityRules.QualityPoints(req.Owner, content.CraftModel, req.Recipe.CraftDiscipline);
         int aid = req.AidScore > 0 ? req.AidScore : CraftAffinityRules.AidQualityPoints(req.Owner, content.Items, content.Effects, content.Engravings, content.CultivationMethods, content.CombatMethods, req.Recipe.CraftDiscipline);
@@ -229,7 +245,6 @@ public static class CraftOptimizer
 
         var missing = new List<MissingRequirement>();
         var blockedItems = new HashSet<string>(StringComparer.Ordinal);
-        var warnings = new List<string>();
         bool targetAffixSatisfied = true;
         bool targetSpecialtySatisfied = true;
         bool targetQualitySatisfied = true;

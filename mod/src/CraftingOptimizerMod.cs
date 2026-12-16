@@ -6,6 +6,7 @@ using Godot;
 using HarmonyLib;
 using Xgame.GodotPresentation.Bootstrap;
 using Xgame.GodotPresentation.Navigation;
+using Xgame.GodotPresentation.Ui;
 using Xgame.Infrastructure.Modding;
 
 namespace CraftingOptimizer;
@@ -24,6 +25,7 @@ public sealed class CraftingOptimizerMod
     private static HotkeyBinding _cachedSource = DefaultSourceHotkey;
     private static bool _wasMainPressed;
     private static bool _wasSourcePressed;
+    private static bool _swallowRightRelease;
 
     private static readonly AccessTools.FieldRef<GameBootstrap, ScreenRouter?>? BootstrapRouterRef =
         PatchUtil.SafeFieldRef<GameBootstrap, ScreenRouter?>("_screenRouter");
@@ -44,6 +46,14 @@ public sealed class CraftingOptimizerMod
         PatchUtil.TryPatch(_harmony,
             AccessTools.Method(typeof(GameBootstrap), "_Process"),
             typeof(CraftingOptimizerMod), postfix: nameof(OnBootstrapProcess));
+
+        PatchUtil.TryPatch(_harmony,
+            AccessTools.Method(typeof(RightClickBack), nameof(RightClickBack._Input), new[] { typeof(InputEvent) }),
+            typeof(CraftingOptimizerMod), prefix: nameof(BeforeRightClickBackInput));
+
+        PatchUtil.TryPatch(_harmony,
+            AccessTools.Method(typeof(ScreenRouter), nameof(ScreenRouter.Navigate), new[] { typeof(ScreenId) }),
+            typeof(CraftingOptimizerMod), prefix: nameof(BeforeScreenNavigate));
 
         Console.WriteLine("GUIXU_CRAFTING_OPT_READY: crafting.optimizer");
     }
@@ -154,13 +164,27 @@ public sealed class CraftingOptimizerMod
                 if (srcPressed && !_wasSourcePressed)
                 {
                     string? itemId = CraftingUiPatches.GetHoveredItemId();
-                    ScreenContext? ctx = BootstrapRouterRef?.Invoke(__instance)?.Context;
-                    var world = ctx?.GetActiveWorld();
-                    if (!string.IsNullOrEmpty(itemId) && world != null && ctx != null && ctx.Content.Items.Find(itemId) != null)
+                    if (string.IsNullOrEmpty(itemId))
                     {
-                        var sum = MaterialSourcingService.BuildSingleItemSummary(world, ctx.Content, itemId, 0, ModConfig.Current.SourcingSortMode);
-                        SourcingModal.Show(__instance, world, ctx.Content, sum, null,
-                            s => MaterialSourcingService.BuildSingleItemSummary(world, ctx.Content, itemId, 0, s));
+                        if (SourcingModal.IsOpen)
+                        {
+                            SourcingModal.Hide();
+                        }
+                    }
+                    else if (SourcingModal.IsOpen && string.Equals(SourcingModal.ActiveSingleItemId, itemId, StringComparison.Ordinal))
+                    {
+                        SourcingModal.Hide();
+                    }
+                    else
+                    {
+                        ScreenContext? ctx = BootstrapRouterRef?.Invoke(__instance)?.Context;
+                        var world = ctx?.GetActiveWorld();
+                        if (world != null && ctx != null && ctx.Content.Items.Find(itemId) != null)
+                        {
+                            var sum = MaterialSourcingService.BuildSingleItemSummary(world, ctx.Content, itemId, 0, ModConfig.Current.SourcingSortMode);
+                            SourcingModal.Show(__instance, world, ctx.Content, sum, null,
+                                s => MaterialSourcingService.BuildSingleItemSummary(world, ctx.Content, itemId, 0, s));
+                        }
                     }
                 }
                 _wasSourcePressed = srcPressed;
@@ -172,4 +196,54 @@ public sealed class CraftingOptimizerMod
         }
         catch { }
     }
+
+    internal static bool IsAnyModalOpen() =>
+        PlannerModal.IsOpen || PreviewModal.IsOpen || SourcingModal.IsOpen || OptimizerPanel.IsOpen;
+
+    internal static bool CloseTopmostModal()
+    {
+        if (PlannerModal.IsOpen) { PlannerModal.Hide(); return true; }
+        if (PreviewModal.IsOpen) { PreviewModal.Hide(); return true; }
+        if (SourcingModal.IsOpen) { SourcingModal.Hide(); return true; }
+        if (OptimizerPanel.IsOpen) { OptimizerPanel.Hide(); return true; }
+        return false;
+    }
+
+    internal static void CloseAllModals()
+    {
+        PlannerModal.Hide();
+        PreviewModal.Hide();
+        SourcingModal.Hide();
+        OptimizerPanel.Hide();
+        _swallowRightRelease = false;
+    }
+
+    private static bool BeforeRightClickBackInput(RightClickBack __instance, InputEvent __0)
+    {
+        if (_swallowRightRelease && __0 is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: false })
+        {
+            _swallowRightRelease = false;
+            __instance.GetViewport()?.SetInputAsHandled();
+            return false;
+        }
+        if (!IsAnyModalOpen()) return true;
+
+        if (__0 is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape })
+        {
+            CloseTopmostModal();
+            __instance.GetViewport()?.SetInputAsHandled();
+            return false;
+        }
+        if (__0 is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true }
+            && UiPreferences.Current.RightClickBack)
+        {
+            CloseTopmostModal();
+            _swallowRightRelease = true;
+            __instance.GetViewport()?.SetInputAsHandled();
+            return false;
+        }
+        return true;
+    }
+
+    private static void BeforeScreenNavigate() => CloseAllModals();
 }

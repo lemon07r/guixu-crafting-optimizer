@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.1.1 (game 1.0.2)
+
+- **Modal Overflow & Close Reliability Fix (`SourcingModal`, `PlannerModal`, `PreviewModal`, `OptimizerPanel`)**:
+  - Replaced small fixed center pixel offsets + disabled horizontal scrolling (which caused `SourcingModal` and other panels to expand past the right edge of the `3840×2160` UI canvas and clip the `×` close button offscreen) with viewport-anchored responsive panels (`ModalShell`), wrapping `HFlowContainer` toolbars/steppers, `WordSmart` wrapped labels, and `ScrollMode.Auto`.
+  - Added a dimmed backdrop (`Click outside` to close), `Escape` and `RightClickBack` closing (popping topmost modal first), `F9` toggle-to-close on `SourcingModal`, and automatic modal dismissal on `ScreenRouter.Navigate`.
+- **v1.0.2 Compatibility**:
+  - Updated `CraftOptimizer` to respect v1.0.2 `CraftingService.RecipeCapOf` / `RecipeBooks.IsPlayer` caps (including `AlwaysRequiredFamilies` that cap at `0` until the recipe book is learned, surfacing a clear warning instead of mispredicting).
+  - Updated `AfterBuildEngravingWorkspace` to skip `EngravingRules.PatternLocked` items (e.g., `item.rootless_blunt_sword`).
+
 ## v2.1.0 (game 1.0.1)
 
 - **Bulk & Most Stock Material Sourcing (`最多存货 / 批量`)**:

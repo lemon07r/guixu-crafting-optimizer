@@ -12,118 +12,56 @@ namespace CraftingOptimizer;
 
 internal static class OptimizerPanel
 {
-    private static CanvasLayer? _layer;
-    private static PanelContainer? _panel;
-    private static VBoxContainer? _body;
+    private static ModalShell? _shell;
+
+    public static bool IsOpen => _shell?.IsOpen == true;
+
+    public static void Hide() => _shell?.Hide();
 
     public static void Toggle(GameBootstrap host, WorldSnapshot? world, IContentCatalog? content)
     {
         EnsureBuilt(host);
-        if (_panel == null) return;
-        if (_panel.Visible)
+        if (_shell == null) return;
+        if (_shell.IsOpen)
         {
-            _panel.Visible = false;
+            _shell.Hide();
             return;
         }
         Rebuild(host, world, content);
-        _panel.Visible = true;
+        _shell.Show();
     }
 
     private static void EnsureBuilt(GameBootstrap host)
     {
-        if (_layer != null && GodotObject.IsInstanceValid(_layer)) return;
+        if (_shell != null && GodotObject.IsInstanceValid(_shell.Layer)) return;
 
-        var layer = new CanvasLayer { Name = "CraftingOptimizerLayer", Layer = 144 };
-        host.AddChild(layer);
-        _layer = layer;
-
-        var theme = new Theme { DefaultFontSize = UiType.Size(UiType.Tier.Body) };
-        if (UiFonts.Body != null) theme.DefaultFont = UiFonts.Body;
-
-        var panel = new PanelContainer
-        {
-            Visible = false,
-            Theme = theme,
-            MouseFilter = Control.MouseFilterEnum.Stop,
-            AnchorLeft = 0.5f,
-            AnchorRight = 0.5f,
-            AnchorTop = 0.5f,
-            AnchorBottom = 0.5f,
-            OffsetLeft = -520f,
-            OffsetRight = 520f,
-            OffsetTop = -400f,
-            OffsetBottom = 400f
-        };
-        panel.AddThemeStyleboxOverride("panel", InkSkin.SharedPanel());
-        layer.AddChild(panel);
-        _panel = panel;
-
-        var padding = new MarginContainer();
-        padding.AddThemeConstantOverride("margin_left", 28);
-        padding.AddThemeConstantOverride("margin_top", 20);
-        padding.AddThemeConstantOverride("margin_right", 28);
-        padding.AddThemeConstantOverride("margin_bottom", 20);
-        panel.AddChild(padding);
-
-        var outer = new VBoxContainer();
-        outer.AddThemeConstantOverride("separation", 10);
-        padding.AddChild(outer);
-
-        var header = new HBoxContainer();
-        header.AddThemeConstantOverride("separation", 10);
-        outer.AddChild(header);
-
-        var title = new Label
-        {
-            Text = UiTextHelper.L($"炼制筹算 — 设置与珍材保护 ({CraftingOptimizerMod.MainHotkeyLabel})", $"Crafting Optimizer — Settings & Preservation ({CraftingOptimizerMod.MainHotkeyLabel})"),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        UiType.Apply(title, UiType.Tier.Title);
-        title.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-        header.AddChild(title);
-
-        var close = new Button
-        {
-            Text = "×",
-            FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(40f, 40f)
-        };
-        UiType.Apply(close, UiType.Tier.Action);
-        InkSkin.VenueButton(close);
-        close.Pressed += () => { if (_panel != null) _panel.Visible = false; };
-        header.AddChild(close);
-
-        var scroll = new ScrollContainer
-        {
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
-        };
-        outer.AddChild(scroll);
-
-        _body = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        _body.AddThemeConstantOverride("separation", 8);
-        scroll.AddChild(_body);
+        _shell = ModalShell.Build(
+            host,
+            "CraftingOptimizerLayer",
+            144,
+            UiTextHelper.L($"炼制筹算 — 设置与珍材保护 ({CraftingOptimizerMod.MainHotkeyLabel})", $"Crafting Optimizer — Settings & Preservation ({CraftingOptimizerMod.MainHotkeyLabel})"),
+            anchorLeft: 0.14f,
+            anchorRight: 0.86f,
+            anchorTop: 0.08f,
+            anchorBottom: 0.92f);
     }
 
     private static void Rebuild(GameBootstrap host, WorldSnapshot? world, IContentCatalog? content)
     {
-        if (_body == null) return;
-        foreach (Node child in _body.GetChildren()) child.QueueFree();
+        if (_shell == null) return;
+        VBoxContainer body = _shell.Body;
+        foreach (Node child in body.GetChildren())
+        {
+            body.RemoveChild(child);
+            child.QueueFree();
+        }
 
         ModConfig cfg = ModConfig.Current;
 
         // Mode bar
-        var modeRow = new HBoxContainer();
-        modeRow.AddThemeConstantOverride("separation", 6);
-        _body.AddChild(modeRow);
-        var modeLbl = new Label
-        {
-            Text = UiTextHelper.L("默认配料策略：", "Default Mode:"),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        UiType.Apply(modeLbl, UiType.Tier.Body);
-        modeRow.AddChild(modeLbl);
+        body.AddChild(ModalShell.MakeWrapLabel(UiTextHelper.L("默认配料策略：", "Default Mode:"), UiType.Tier.Body));
+        var modeRow = ModalShell.MakeFlow(8, 8);
+        body.AddChild(modeRow);
 
         foreach (OptimizeMode m in new[] { OptimizeMode.Economy, OptimizeMode.Balanced, OptimizeMode.Quality, OptimizeMode.Profit, OptimizeMode.Vanilla })
         {
@@ -131,7 +69,7 @@ internal static class OptimizerPanel
             {
                 Text = UiTextHelper.ModeName(m),
                 FocusMode = Control.FocusModeEnum.None,
-                CustomMinimumSize = new Vector2(82f, 34f)
+                CustomMinimumSize = new Vector2(104f, 44f)
             };
             UiType.Apply(mb, UiType.Tier.Caption);
             if (cfg.Mode == m) InkSkin.Golden(mb); else InkSkin.VenueButton(mb);
@@ -140,16 +78,9 @@ internal static class OptimizerPanel
         }
 
         // Quality Target Row
-        var qtRow = new HBoxContainer();
-        qtRow.AddThemeConstantOverride("separation", 6);
-        _body.AddChild(qtRow);
-        var qtLbl = new Label
-        {
-            Text = UiTextHelper.L("目标成色下限：", "Min Quality Target:"),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        UiType.Apply(qtLbl, UiType.Tier.Body);
-        qtRow.AddChild(qtLbl);
+        body.AddChild(ModalShell.MakeWrapLabel(UiTextHelper.L("目标成色下限：", "Min Quality Target:"), UiType.Tier.Body));
+        var qtRow = ModalShell.MakeFlow(8, 8);
+        body.AddChild(qtRow);
 
         for (int q = 0; q <= 4; q++)
         {
@@ -160,7 +91,7 @@ internal static class OptimizerPanel
             {
                 Text = qTxt,
                 FocusMode = Control.FocusModeEnum.None,
-                CustomMinimumSize = new Vector2(64f, 32f)
+                CustomMinimumSize = new Vector2(80f, 44f)
             };
             UiType.Apply(qb, UiType.Tier.Caption);
             if (cfg.MinQualityTarget == qVal) InkSkin.Golden(qb); else InkSkin.VenueButton(qb);
@@ -170,16 +101,9 @@ internal static class OptimizerPanel
 
         if (cfg.MinQualityTarget > 0)
         {
-            var qpRow = new HBoxContainer();
-            qpRow.AddThemeConstantOverride("separation", 6);
-            _body.AddChild(qpRow);
-            var qpLbl = new Label
-            {
-                Text = UiTextHelper.L("目标成色概率要求：", "Target Quality Min Probability:"),
-                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-            };
-            UiType.Apply(qpLbl, UiType.Tier.Body);
-            qpRow.AddChild(qpLbl);
+            body.AddChild(ModalShell.MakeWrapLabel(UiTextHelper.L("目标成色概率要求：", "Target Quality Min Probability:"), UiType.Tier.Body));
+            var qpRow = ModalShell.MakeFlow(8, 8);
+            body.AddChild(qpRow);
 
             foreach (int pct in new[] { 50, 75, 90, 100 })
             {
@@ -187,7 +111,7 @@ internal static class OptimizerPanel
                 {
                     Text = $"{pct}%",
                     FocusMode = Control.FocusModeEnum.None,
-                    CustomMinimumSize = new Vector2(64f, 32f)
+                    CustomMinimumSize = new Vector2(80f, 44f)
                 };
                 UiType.Apply(pb, UiType.Tier.Caption);
                 if (cfg.MinQualityChancePct == pct) InkSkin.Golden(pb); else InkSkin.VenueButton(pb);
@@ -224,19 +148,15 @@ internal static class OptimizerPanel
             () => cfg.RevealUndiscoveredSources, v => cfg.RevealUndiscoveredSources = v);
 
         // Global Reserve Min Stock stepper
-        var resRow = new HBoxContainer();
+        var resRow = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         resRow.AddThemeConstantOverride("separation", 8);
-        _body.AddChild(resRow);
-        var resLbl = new Label
-        {
-            Text = UiTextHelper.L($"全局默认保留库存：{cfg.ReserveMinStock} 件", $"Global Reserve Min Stock: {cfg.ReserveMinStock}"),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        UiType.Apply(resLbl, UiType.Tier.Body);
-        resRow.AddChild(resLbl);
+        body.AddChild(resRow);
+        resRow.AddChild(ModalShell.MakeWrapLabel(
+            UiTextHelper.L($"全局默认保留库存：{cfg.ReserveMinStock} 件", $"Global Reserve Min Stock: {cfg.ReserveMinStock}"),
+            UiType.Tier.Body));
 
-        var minus = new Button { Text = "−", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(40f, 34f) };
-        var plus = new Button { Text = "+", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(40f, 34f) };
+        var minus = new Button { Text = "−", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(48f, 44f) };
+        var plus = new Button { Text = "+", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(48f, 44f) };
         InkSkin.VenueButton(minus);
         InkSkin.VenueButton(plus);
         minus.Pressed += () => { cfg.ReserveMinStock = Math.Max(0, cfg.ReserveMinStock - 1); cfg.Save(); Rebuild(host, world, content); };
@@ -247,13 +167,9 @@ internal static class OptimizerPanel
         // Material protection & per-item reserve list
         if (world != null && content != null)
         {
-            var matHdr = new Label
-            {
-                Text = UiTextHelper.L("背包材料单独保护与保留量（一键放入/重炼自动跳过）", "Per-Material Protection & Reserve (Skipped by Auto-Fill & Refine)")
-            };
-            UiType.Apply(matHdr, UiType.Tier.Action);
-            matHdr.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-            _body.AddChild(matHdr);
+            body.AddChild(ModalShell.MakeWrapLabel(
+                UiTextHelper.L("背包材料单独保护与保留量（一键放入/重炼自动跳过）", "Per-Material Protection & Reserve (Skipped by Auto-Fill & Refine)"),
+                UiType.Tier.Action, InkSkin.Rooms.Gold));
 
             var mats = world.PlayerCharacter.Items
                 .Where(s => s.Quantity > 0 && content.Items.Find(s.ItemId) is ItemDefinition d
@@ -269,29 +185,25 @@ internal static class OptimizerPanel
 
             foreach (var (def, qty) in mats)
             {
-                var r = new HBoxContainer();
+                var r = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
                 r.AddThemeConstantOverride("separation", 6);
-                _body.AddChild(r);
+                body.AddChild(r);
 
-                var lbl = new Label
-                {
-                    Text = $"{UiTextHelper.TierName(def.Tier)} {UiTextHelper.T(def.DisplayName)} ×{qty}",
-                    SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-                };
-                UiType.Apply(lbl, UiType.Tier.Caption);
-                r.AddChild(lbl);
+                r.AddChild(ModalShell.MakeWrapLabel(
+                    $"{UiTextHelper.TierName(def.Tier)} {UiTextHelper.T(def.DisplayName)} ×{qty}",
+                    UiType.Tier.Caption));
 
                 int itemRes = cfg.GetReserveFor(def.Id);
-                var rMinus = new Button { Text = "-", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(28f, 30f) };
+                var rMinus = new Button { Text = "-", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(44f, 44f) };
                 InkSkin.VenueButton(rMinus);
                 rMinus.Pressed += () => { cfg.SetReserveFor(def.Id, Math.Max(0, itemRes - 1)); Rebuild(host, world, content); };
                 r.AddChild(rMinus);
 
-                var rLbl = new Label { Text = UiTextHelper.L($"留{itemRes}", $"Res:{itemRes}") };
+                var rLbl = new Label { Text = UiTextHelper.L($"留{itemRes}", $"Res:{itemRes}"), VerticalAlignment = VerticalAlignment.Center };
                 UiType.Apply(rLbl, UiType.Tier.Caption);
                 r.AddChild(rLbl);
 
-                var rPlus = new Button { Text = "+", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(28f, 30f) };
+                var rPlus = new Button { Text = "+", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(44f, 44f) };
                 InkSkin.VenueButton(rPlus);
                 rPlus.Pressed += () => { cfg.SetReserveFor(def.Id, itemRes + 1); Rebuild(host, world, content); };
                 r.AddChild(rPlus);
@@ -301,7 +213,7 @@ internal static class OptimizerPanel
                 {
                     Text = isProt ? UiTextHelper.L("已保护", "Protected") : UiTextHelper.L("未保护", "Allow"),
                     FocusMode = Control.FocusModeEnum.None,
-                    CustomMinimumSize = new Vector2(90f, 30f)
+                    CustomMinimumSize = new Vector2(110f, 44f)
                 };
                 UiType.Apply(btn, UiType.Tier.Caption);
                 if (isProt) InkSkin.Golden(btn); else InkSkin.VenueButton(btn);
@@ -313,20 +225,19 @@ internal static class OptimizerPanel
 
     private static void AddToggle(GameBootstrap host, WorldSnapshot? world, IContentCatalog? content, string label, Func<bool> get, Action<bool> set)
     {
-        var row = new HBoxContainer();
+        if (_shell == null) return;
+        var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         row.AddThemeConstantOverride("separation", 8);
-        _body!.AddChild(row);
+        _shell.Body.AddChild(row);
 
-        var lbl = new Label { Text = label, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        UiType.Apply(lbl, UiType.Tier.Body);
-        row.AddChild(lbl);
+        row.AddChild(ModalShell.MakeWrapLabel(label, UiType.Tier.Body));
 
         bool on = get();
         var btn = new Button
         {
             Text = on ? UiTextHelper.L("开启", "ON") : UiTextHelper.L("关闭", "OFF"),
             FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(88f, 32f)
+            CustomMinimumSize = new Vector2(100f, 44f)
         };
         UiType.Apply(btn, UiType.Tier.Caption);
         if (on) InkSkin.Golden(btn); else InkSkin.VenueButton(btn);

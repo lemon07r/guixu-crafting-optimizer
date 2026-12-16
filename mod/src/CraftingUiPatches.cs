@@ -852,7 +852,7 @@ internal static class CraftingUiPatches
 
     private static void AfterBuildEngravingWorkspace(BuildingRoomScene __instance, WorldSnapshot world, ItemStack? equipment)
     {
-        if (!ModConfig.Current.Enabled || RoomContextRef == null || equipment == null) return;
+        if (!ModConfig.Current.Enabled || RoomContextRef == null || equipment == null || EngravingRules.PatternLocked(equipment)) return;
         try
         {
             VBoxContainer? ws = PatchUtil.FindByName<VBoxContainer>(__instance, "RoomEngravingWorkspace");

@@ -12,9 +12,7 @@ namespace CraftingOptimizer;
 
 internal static class PlannerModal
 {
-    private static CanvasLayer? _layer;
-    private static PanelContainer? _panel;
-    private static VBoxContainer? _body;
+    private static ModalShell? _shell;
 
     private static int _targetTier;
     private static int _batchCount = 1;
@@ -22,6 +20,10 @@ internal static class PlannerModal
     private static string? _targetBias;
     private static string? _targetSpecId;
     private static int _selectedIdx;
+
+    public static bool IsOpen => _shell?.IsOpen == true;
+
+    public static void Hide() => _shell?.Hide();
 
     public static void Show(
         Control host,
@@ -36,90 +38,28 @@ internal static class PlannerModal
         Action<OptimizationPlan>? onApplyToTray = null)
     {
         EnsureBuilt(host);
-        if (_panel == null || _body == null) return;
+        if (_shell == null) return;
 
         _targetTier = initialTier;
         _selectedIdx = 0;
         Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commissioned, preferredOutputId, onApplyToTray);
-        _panel.Visible = true;
+        _shell.Show();
     }
 
     private static void EnsureBuilt(Control host)
     {
-        if (_layer != null && GodotObject.IsInstanceValid(_layer)) return;
+        if (_shell != null && GodotObject.IsInstanceValid(_shell.Layer)) return;
 
         Node root = host.GetTree().Root;
-        var layer = new CanvasLayer { Name = "CraftingOptPlannerLayer", Layer = 145 };
-        root.AddChild(layer);
-        _layer = layer;
-
-        var theme = new Theme { DefaultFontSize = UiType.Size(UiType.Tier.Body) };
-        if (UiFonts.Body != null) theme.DefaultFont = UiFonts.Body;
-
-        var panel = new PanelContainer
-        {
-            Visible = false,
-            Theme = theme,
-            MouseFilter = Control.MouseFilterEnum.Stop,
-            AnchorLeft = 0.5f,
-            AnchorRight = 0.5f,
-            AnchorTop = 0.5f,
-            AnchorBottom = 0.5f,
-            OffsetLeft = -580f,
-            OffsetRight = 580f,
-            OffsetTop = -410f,
-            OffsetBottom = 410f
-        };
-        panel.AddThemeStyleboxOverride("panel", InkSkin.SharedPanel());
-        layer.AddChild(panel);
-        _panel = panel;
-
-        var padding = new MarginContainer();
-        padding.AddThemeConstantOverride("margin_left", 28);
-        padding.AddThemeConstantOverride("margin_top", 20);
-        padding.AddThemeConstantOverride("margin_right", 28);
-        padding.AddThemeConstantOverride("margin_bottom", 20);
-        panel.AddChild(padding);
-
-        var outer = new VBoxContainer();
-        outer.AddThemeConstantOverride("separation", 10);
-        padding.AddChild(outer);
-
-        var header = new HBoxContainer();
-        header.AddThemeConstantOverride("separation", 10);
-        outer.AddChild(header);
-
-        var title = new Label
-        {
-            Text = UiTextHelper.L("配方筹算规划（跨库存寻优）", "Optimal Recipe Planner"),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        UiType.Apply(title, UiType.Tier.Title);
-        title.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-        header.AddChild(title);
-
-        var close = new Button
-        {
-            Text = "×",
-            FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(40f, 40f)
-        };
-        UiType.Apply(close, UiType.Tier.Action);
-        InkSkin.VenueButton(close);
-        close.Pressed += () => { if (_panel != null) _panel.Visible = false; };
-        header.AddChild(close);
-
-        var scroll = new ScrollContainer
-        {
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
-        };
-        outer.AddChild(scroll);
-
-        _body = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        _body.AddThemeConstantOverride("separation", 8);
-        scroll.AddChild(_body);
+        _shell = ModalShell.Build(
+            root,
+            "CraftingOptPlannerLayer",
+            145,
+            UiTextHelper.L("配方筹算规划（跨库存寻优）", "Optimal Recipe Planner"),
+            anchorLeft: 0.08f,
+            anchorRight: 0.92f,
+            anchorTop: 0.07f,
+            anchorBottom: 0.93f);
     }
 
     private static void Rebuild(
@@ -133,22 +73,24 @@ internal static class PlannerModal
         string? preferredOutputId,
         Action<OptimizationPlan>? onApplyToTray)
     {
-        if (_body == null) return;
-        foreach (Node child in _body.GetChildren()) child.QueueFree();
+        if (_shell == null) return;
+        VBoxContainer body = _shell.Body;
+        foreach (Node child in body.GetChildren())
+        {
+            body.RemoveChild(child);
+            child.QueueFree();
+        }
 
         void Refresh() => Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commissioned, preferredOutputId, onApplyToTray);
 
-        // Controls Bar: Grade + Batch + Scope
-        var ctrlRow = new HBoxContainer();
-        ctrlRow.AddThemeConstantOverride("separation", 6);
-        _body.AddChild(ctrlRow);
+        // Controls Bar: Recipe + Grade + Batch + Scope (wrapping HFlowContainer)
+        var ctrlRow = ModalShell.MakeFlow(8, 8);
+        body.AddChild(ctrlRow);
 
-        var rLbl = new Label { Text = UiTextHelper.T(recipe.DisplayName) };
+        var rLbl = new Label { Text = UiTextHelper.T(recipe.DisplayName), VerticalAlignment = VerticalAlignment.Center };
         UiType.Apply(rLbl, UiType.Tier.Action);
         rLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
         ctrlRow.AddChild(rLbl);
-
-        ctrlRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
 
         // Grade buttons (Auto + 1..maxTier)
         var products = new CraftingService(content).RecipeProducts(recipe);
@@ -202,9 +144,8 @@ internal static class PlannerModal
 
         if (biases.Count > 0 || specs.Count > 0)
         {
-            var targetRow = new HBoxContainer();
-            targetRow.AddThemeConstantOverride("separation", 8);
-            _body.AddChild(targetRow);
+            var targetRow = ModalShell.MakeFlow(8, 8);
+            body.AddChild(targetRow);
 
             if (biases.Count > 0)
             {
@@ -260,32 +201,26 @@ internal static class PlannerModal
 
         if (result.Compatibility.Kind != TargetCompatKind.None && !string.IsNullOrEmpty(result.Compatibility.Message))
         {
-            var cLbl = new Label { Text = result.Compatibility.Message, AutowrapMode = TextServer.AutowrapMode.WordSmart };
-            UiType.Apply(cLbl, UiType.Tier.Caption);
-            cLbl.AddThemeColorOverride("font_color",
-                result.Compatibility.Kind == TargetCompatKind.Incompatible ? InkSkin.Rooms.Warning : InkSkin.Rooms.Positive);
-            _body.AddChild(cLbl);
+            body.AddChild(ModalShell.MakeWrapLabel(
+                result.Compatibility.Message,
+                UiType.Tier.Caption,
+                result.Compatibility.Kind == TargetCompatKind.Incompatible ? InkSkin.Rooms.Warning : InkSkin.Rooms.Positive));
         }
 
         if (result.Entries.Count == 0)
         {
-            var empty = new Label
-            {
-                Text = UiTextHelper.L("此条件下无可用配方（可尝试切换「全图鉴推演」或放宽目标）。",
-                    "No valid plan found for these constraints (try 'All Catalog' or relax targets).")
-            };
-            UiType.Apply(empty, UiType.Tier.Body);
-            empty.AddThemeColorOverride("font_color", InkSkin.Rooms.Warning);
-            _body.AddChild(empty);
+            body.AddChild(ModalShell.MakeWrapLabel(
+                UiTextHelper.L("此条件下无可用配方（可尝试切换「全图鉴推演」或放宽目标）。",
+                    "No valid plan found for these constraints (try 'All Catalog' or relax targets)."),
+                UiType.Tier.Body, InkSkin.Rooms.Warning));
             return;
         }
 
         if (_selectedIdx >= result.Entries.Count) _selectedIdx = 0;
 
         // Plan Selector Cards
-        var planList = new HBoxContainer();
-        planList.AddThemeConstantOverride("separation", 6);
-        _body.AddChild(planList);
+        var planList = ModalShell.MakeFlow(8, 8);
+        body.AddChild(planList);
 
         for (int i = 0; i < result.Entries.Count; i++)
         {
@@ -294,7 +229,7 @@ internal static class PlannerModal
             string chip = $"{e.Label}\n" +
                 UiTextHelper.L($"顶{e.Plan.TopPct:0}% | 缺{e.TotalMissingCount}", $"Top {e.Plan.TopPct:0}% | Miss {e.TotalMissingCount}");
             var pBtn = MakeBtn(chip, i == _selectedIdx);
-            pBtn.CustomMinimumSize = new Vector2(130f, 52f);
+            pBtn.CustomMinimumSize = new Vector2(180f, 68f);
             pBtn.Pressed += () => { _selectedIdx = idx; Refresh(); };
             planList.AddChild(pBtn);
         }
@@ -305,15 +240,11 @@ internal static class PlannerModal
             ? UiTextHelper.ItemName(content, sel.Plan.OutputItemId)
             : UiTextHelper.T(recipe.DisplayName);
 
-        var outLbl = new Label
-        {
-            Text = UiTextHelper.L(
+        body.AddChild(ModalShell.MakeWrapLabel(
+            UiTextHelper.L(
                 $"方案：{sel.Label} → {UiTextHelper.TierName(sel.Plan.ResolvedTier)} {outName} ×{sel.Plan.Units * sel.BatchCount}（顶阶 {sel.Plan.TopPct:0}% · 均阶 {sel.Plan.ExpectedQuality:0.0} · 废品 {sel.Plan.WastePct:0.#}%）",
-                $"Plan: {sel.Label} -> T{sel.Plan.ResolvedTier} {outName} ×{sel.Plan.Units * sel.BatchCount} (Top {sel.Plan.TopPct:0}% · Avg {sel.Plan.ExpectedQuality:0.0} · Waste {sel.Plan.WastePct:0.#}%)")
-        };
-        UiType.Apply(outLbl, UiType.Tier.Action);
-        outLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-        _body.AddChild(outLbl);
+                $"Plan: {sel.Label} -> T{sel.Plan.ResolvedTier} {outName} ×{sel.Plan.Units * sel.BatchCount} (Top {sel.Plan.TopPct:0}% · Avg {sel.Plan.ExpectedQuality:0.0} · Waste {sel.Plan.WastePct:0.#}%)"),
+            UiType.Tier.Action, InkSkin.Rooms.Gold));
 
         if (!string.IsNullOrEmpty(sel.Plan.GuaranteedSecondLine) || sel.Plan.GuaranteedSpecialty != null)
         {
@@ -322,41 +253,32 @@ internal static class PlannerModal
                 gParts.Add(UiTextHelper.L($"必定第二条：{UiTextHelper.StatName(sel.Plan.GuaranteedSecondLine)}", $"Line 2: {UiTextHelper.StatName(sel.Plan.GuaranteedSecondLine)}"));
             if (sel.Plan.GuaranteedSpecialty != null)
                 gParts.Add(UiTextHelper.L($"地域前缀：{sel.Plan.GuaranteedSpecialty.Origin}·{sel.Plan.GuaranteedSpecialty.Name}", $"Prefix: {sel.Plan.GuaranteedSpecialty.Origin}·{sel.Plan.GuaranteedSpecialty.Name}"));
-            var gLbl = new Label { Text = string.Join("  |  ", gParts) };
-            UiType.Apply(gLbl, UiType.Tier.Caption);
-            gLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
-            _body.AddChild(gLbl);
+            body.AddChild(ModalShell.MakeWrapLabel(string.Join("  |  ", gParts), UiType.Tier.Caption, InkSkin.Rooms.Positive));
         }
 
         if (!string.IsNullOrEmpty(sel.MultiBatchNote))
         {
-            var mbLbl = new Label { Text = sel.MultiBatchNote };
-            UiType.Apply(mbLbl, UiType.Tier.Caption);
-            mbLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
-            _body.AddChild(mbLbl);
+            body.AddChild(ModalShell.MakeWrapLabel(sel.MultiBatchNote, UiType.Tier.Caption, InkSkin.Rooms.Positive));
         }
 
         // Ingredient Breakdown with direct Source button
         foreach (PlannedIngredient ing in sel.Ingredients)
         {
-            var row = new HBoxContainer();
+            var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             row.AddThemeConstantOverride("separation", 8);
-            _body.AddChild(row);
+            body.AddChild(row);
 
             string missPart = ing.MissingQty > 0
                 ? UiTextHelper.L($"缺 {ing.MissingQty} (约{ing.EstAcquisitionStones}灵石)", $"Miss {ing.MissingQty} (~{ing.EstAcquisitionStones}s)")
                 : UiTextHelper.L("已齐备", "Owned");
-            var iLbl = new Label
-            {
-                Text = $"  • {UiTextHelper.TierName(ing.Tier)} {ing.ItemName} ×{ing.TotalNeed}  |  {UiTextHelper.L($"有 {ing.OwnedUsable}", $"Own {ing.OwnedUsable}")}  |  {missPart}",
-                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-            };
-            UiType.Apply(iLbl, UiType.Tier.Caption);
-            iLbl.AddThemeColorOverride("font_color", ing.MissingQty > 0 ? InkSkin.Rooms.Text : InkSkin.Rooms.Positive);
+            var iLbl = ModalShell.MakeWrapLabel(
+                $"  • {UiTextHelper.TierName(ing.Tier)} {ing.ItemName} ×{ing.TotalNeed}  |  {UiTextHelper.L($"有 {ing.OwnedUsable}", $"Own {ing.OwnedUsable}")}  |  {missPart}",
+                UiType.Tier.Caption,
+                ing.MissingQty > 0 ? InkSkin.Rooms.Text : InkSkin.Rooms.Positive);
             row.AddChild(iLbl);
 
             var srcBtn = MakeBtn(UiTextHelper.L("寻材", "Source"), false);
-            srcBtn.CustomMinimumSize = new Vector2(68f, 28f);
+            srcBtn.CustomMinimumSize = new Vector2(96f, 44f);
             srcBtn.Pressed += () =>
             {
                 var single = MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, Math.Max(1, ing.MissingQty), ModConfig.Current.SourcingSortMode);
@@ -367,16 +289,12 @@ internal static class PlannerModal
 
         foreach (string u in sel.UnmetRequirements)
         {
-            var uLbl = new Label { Text = "⚠ " + u, AutowrapMode = TextServer.AutowrapMode.WordSmart };
-            UiType.Apply(uLbl, UiType.Tier.Caption);
-            uLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Warning);
-            _body.AddChild(uLbl);
+            body.AddChild(ModalShell.MakeWrapLabel("⚠ " + u, UiType.Tier.Caption, InkSkin.Rooms.Warning));
         }
 
         // Footer Action Buttons
-        var foot = new HBoxContainer();
-        foot.AddThemeConstantOverride("separation", 10);
-        _body.AddChild(foot);
+        var foot = ModalShell.MakeFlow(10, 8);
+        body.AddChild(foot);
 
         if (sel.TotalMissingCount > 0)
         {
@@ -407,7 +325,7 @@ internal static class PlannerModal
             var applyBtn = MakeBtn(UiTextHelper.L("直接填入锻台", "Apply to Crafting Tray"), true);
             applyBtn.Pressed += () =>
             {
-                if (_panel != null) _panel.Visible = false;
+                Hide();
                 onApplyToTray(sel.Plan);
             };
             foot.AddChild(applyBtn);
@@ -420,7 +338,7 @@ internal static class PlannerModal
         {
             Text = text,
             FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(0f, 32f)
+            CustomMinimumSize = new Vector2(0f, 44f)
         };
         UiType.Apply(btn, UiType.Tier.Caption);
         InkSkin.VenueButton(btn);

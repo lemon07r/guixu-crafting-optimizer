@@ -1,8 +1,8 @@
-# Crafting Optimizer & Material Planner / 炼制筹算 — Smart Fill, Recipe Planning, Previews & Sourcing (V1.0.1)
+# Crafting Optimizer & Material Planner / 炼制筹算 — Smart Fill, Recipe Planning, Previews & Sourcing (V1.0.2)
 
-Non-cheating crafting quality-of-life and planning mod for **Guixu: Mortal Realm** (V1.0.1), supporting **Alchemy (炼丹)**, **Artificing (炼器)**, **Talismans (符箓)**, **Arrays (阵法)**, **Gear Refining (重炼)**, **Engraving (刻纹)**, and **Cave Facility Upgrades (洞府升级)**.
+Non-cheating crafting quality-of-life and planning mod for **Guixu: Mortal Realm** (V1.0.2), supporting **Alchemy (炼丹)**, **Artificing (炼器)**, **Talismans (符箓)**, **Arrays (阵法)**, **Gear Refining (重炼)**, **Engraving (刻纹)**, and **Cave Facility Upgrades (洞府升级)**.
 
-## Features (v2.1.0)
+## Features (v2.1.1)
 
 - **4 Direct Optimization Modes (+ Vanilla), Orthogonal to Save Mats:**
   - **Economy (省料):** Minimum market-aware cost for the exact target grade (exploits mixed-grade combinations like G4+G1 for G2 whenever game rules allow, jointly solves multi-`tier=true` slots for Talismans/Meals, and handles Batch/0-fill-slot recipes).
@@ -18,6 +18,7 @@ Non-cheating crafting quality-of-life and planning mod for **Guixu: Mortal Realm
   - Switch between **Placed Tray** and **Proposed Plan** with vanilla-style details: guaranteed stats/ranges/consumable scaling, exact quality & random line probabilities, equipped gear comparison (`GearReadout.Against`), expected sale/profit, and collapsible `ForgeScore` breakdown.
   - Compare all 4 modes side-by-side and apply with one click.
 - **Bulk Sourcing & Grouped Shopping Assistant (`Source / 寻材`, `F9`):**
+  - **Responsive Modals & Easy Dismissal (v2.1.1):** All optimizer windows (`SourcingModal`, `PlannerModal`, `PreviewModal`, `OptimizerPanel`) are viewport-anchored with wrapping toolbars/labels and can be closed via the pinned `×` button, clicking the dimmed backdrop, pressing `Escape` / right-click-back, or toggling `F9`. Respects V1.0.2 `RecipeBooks.IsPlayer` / `AlwaysRequiredFamilies` caps and `EngravingRules.PatternLocked`.
   - **Anywhere Lookup:** Press `F9` (customizable chord in `config.json`) while hovering any item tooltip, click `Source` in the **Item Codex (`万物谱`)**, or use quick `Source` buttons on **Cave Upgrades**, **Gear Refining**, and **Engraving**.
   - **5 Audited Sort Modes:** **Cheapest**, **Most Stock / Bulk** (`most_stock`), **Closest**, **Fastest**, and **Easiest**, with shared county pool deduplication, marginal scarcity pricing, `LocalBuyFactor` reputation discounts, real gather stock & daily regen rates, teleport/travel days, restock info, and 8 V1.0.1 `ItemSourceKind` labels.
   - **Interactive Quantity & Shopping Basket:** Adjust single-item target quantities, add missing items across recipes/upgrades to a world-keyed **Shopping Basket** (with `Subtract Owned` toggle), and export a copyable checklist.

@@ -10,13 +10,15 @@ namespace CraftingOptimizer;
 
 internal static class PreviewModal
 {
-    private static CanvasLayer? _layer;
-    private static PanelContainer? _panel;
-    private static VBoxContainer? _body;
+    private static ModalShell? _shell;
 
     private static int _tabIndex; // 0 = Preview, 1 = Compare Modes
     private static bool _showPlaced = true;
     private static bool _showTechnical;
+
+    public static bool IsOpen => _shell?.IsOpen == true;
+
+    public static void Hide() => _shell?.Hide();
 
     public static void Show(
         Control host,
@@ -27,7 +29,7 @@ internal static class PreviewModal
         Action<OptimizeMode, bool>? onApplyMode = null)
     {
         EnsureBuilt(host);
-        if (_panel == null || _body == null) return;
+        if (_shell == null) return;
 
         // Default to Placed if placed has items, else Proposed
         if (placedPlan.Inputs.Count == 0 && _showPlaced)
@@ -36,86 +38,23 @@ internal static class PreviewModal
         }
 
         Rebuild(host, baseReq, placedPlan, proposedPlan, modeComparison, onApplyMode);
-        _panel.Visible = true;
+        _shell.Show();
     }
 
     private static void EnsureBuilt(Control host)
     {
-        if (_layer != null && GodotObject.IsInstanceValid(_layer)) return;
+        if (_shell != null && GodotObject.IsInstanceValid(_shell.Layer)) return;
 
         Node root = host.GetTree().Root;
-        var layer = new CanvasLayer { Name = "CraftingOptPreviewLayer", Layer = 144 };
-        root.AddChild(layer);
-        _layer = layer;
-
-        var theme = new Theme { DefaultFontSize = UiType.Size(UiType.Tier.Body) };
-        if (UiFonts.Body != null) theme.DefaultFont = UiFonts.Body;
-
-        var panel = new PanelContainer
-        {
-            Visible = false,
-            Theme = theme,
-            MouseFilter = Control.MouseFilterEnum.Stop,
-            AnchorLeft = 0.5f,
-            AnchorRight = 0.5f,
-            AnchorTop = 0.5f,
-            AnchorBottom = 0.5f,
-            OffsetLeft = -520f,
-            OffsetRight = 520f,
-            OffsetTop = -380f,
-            OffsetBottom = 380f
-        };
-        panel.AddThemeStyleboxOverride("panel", InkSkin.SharedPanel());
-        layer.AddChild(panel);
-        _panel = panel;
-
-        var padding = new MarginContainer();
-        padding.AddThemeConstantOverride("margin_left", 28);
-        padding.AddThemeConstantOverride("margin_top", 20);
-        padding.AddThemeConstantOverride("margin_right", 28);
-        padding.AddThemeConstantOverride("margin_bottom", 20);
-        panel.AddChild(padding);
-
-        var outer = new VBoxContainer();
-        outer.AddThemeConstantOverride("separation", 10);
-        padding.AddChild(outer);
-
-        var header = new HBoxContainer();
-        header.AddThemeConstantOverride("separation", 10);
-        outer.AddChild(header);
-
-        var title = new Label
-        {
-            Text = UiTextHelper.L("炼制结果预览与方案对比", "Crafting Outcome Preview & Mode Comparison"),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        UiType.Apply(title, UiType.Tier.Title);
-        title.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-        header.AddChild(title);
-
-        var close = new Button
-        {
-            Text = "×",
-            FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(40f, 40f)
-        };
-        UiType.Apply(close, UiType.Tier.Action);
-        InkSkin.VenueButton(close);
-        close.Pressed += () => { if (_panel != null) _panel.Visible = false; };
-        header.AddChild(close);
-
-        var scroll = new ScrollContainer
-        {
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-        };
-        outer.AddChild(scroll);
-
-        var body = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        body.AddThemeConstantOverride("separation", 8);
-        scroll.AddChild(body);
-        _body = body;
+        _shell = ModalShell.Build(
+            root,
+            "CraftingOptPreviewLayer",
+            144,
+            UiTextHelper.L("炼制结果预览与方案对比", "Crafting Outcome Preview & Mode Comparison"),
+            anchorLeft: 0.12f,
+            anchorRight: 0.88f,
+            anchorTop: 0.08f,
+            anchorBottom: 0.92f);
     }
 
     private static void Rebuild(
@@ -126,16 +65,17 @@ internal static class PreviewModal
         IReadOnlyDictionary<OptimizeMode, OptimizationPlan> modeComparison,
         Action<OptimizeMode, bool>? onApplyMode)
     {
-        if (_body == null) return;
-        foreach (Node child in _body.GetChildren())
+        if (_shell == null) return;
+        VBoxContainer body = _shell.Body;
+        foreach (Node child in body.GetChildren())
         {
+            body.RemoveChild(child);
             child.QueueFree();
         }
 
-        // Tab Bar
-        var tabRow = new HBoxContainer();
-        tabRow.AddThemeConstantOverride("separation", 8);
-        _body.AddChild(tabRow);
+        // Tab Bar (wrapping HFlowContainer)
+        var tabRow = ModalShell.MakeFlow(8, 8);
+        body.AddChild(tabRow);
 
         var tabPreview = MakeButton(UiTextHelper.L("成品预览", "Outcome Preview"), _tabIndex == 0);
         tabPreview.Pressed += () => { _tabIndex = 0; Rebuild(host, baseReq, placedPlan, proposedPlan, modeComparison, onApplyMode); };
@@ -147,9 +87,6 @@ internal static class PreviewModal
 
         if (_tabIndex == 0)
         {
-            var spacer = new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-            tabRow.AddChild(spacer);
-
             var placedBtn = MakeButton(UiTextHelper.L($"已放材料 ({placedPlan.Inputs.Sum(x => x.Quantity)}件)", $"Placed ({placedPlan.Inputs.Sum(x => x.Quantity)})"), _showPlaced);
             placedBtn.Pressed += () => { _showPlaced = true; Rebuild(host, baseReq, placedPlan, proposedPlan, modeComparison, onApplyMode); };
             tabRow.AddChild(placedBtn);
@@ -175,7 +112,8 @@ internal static class PreviewModal
         RichCraftPreview rich,
         Action<OptimizeMode, bool>? onApplyMode)
     {
-        if (_body == null) return;
+        if (_shell == null) return;
+        VBoxContainer body = _shell.Body;
 
         if (!rich.IsValid)
         {
@@ -227,9 +165,8 @@ internal static class PreviewModal
             string insightTag = rich.HasCraftInsightPromotion ? UiTextHelper.L("（已计匠心+1档）", " (incl. Craft Insight +1)") : "";
             AddSectionHeader(UiTextHelper.L($"成色概率与随机词条{insightTag}", $"Quality Odds & Random Rolls{insightTag}"), InkSkin.Rooms.Text);
 
-            var oddsFlow = new HBoxContainer();
-            oddsFlow.AddThemeConstantOverride("separation", 14);
-            _body.AddChild(oddsFlow);
+            var oddsFlow = ModalShell.MakeFlow(16, 6);
+            body.AddChild(oddsFlow);
 
             foreach (var kv in rich.QualityOdds.OrderBy(k => k.Key))
             {
@@ -312,7 +249,7 @@ internal static class PreviewModal
                 _showPlaced ? CraftOptimizer.Optimize(baseReq) : plan,
                 CraftOptimizer.CompareModes(baseReq), onApplyMode);
         };
-        _body.AddChild(techBtn);
+        body.AddChild(techBtn);
 
         if (_showTechnical && rich.Score is ForgeScore sc)
         {
@@ -327,10 +264,10 @@ internal static class PreviewModal
             var applyBtn = MakeButton(UiTextHelper.L("应用此筹算方案到锻台", "Apply Proposed Plan to Tray"), true);
             applyBtn.Pressed += () =>
             {
-                if (_panel != null) _panel.Visible = false;
+                Hide();
                 onApplyMode(baseReq.Mode, true);
             };
-            _body.AddChild(applyBtn);
+            body.AddChild(applyBtn);
         }
     }
 
@@ -340,15 +277,24 @@ internal static class PreviewModal
         IReadOnlyDictionary<OptimizeMode, OptimizationPlan> modeComparison,
         Action<OptimizeMode, bool>? onApplyMode)
     {
-        if (_body == null) return;
+        if (_shell == null) return;
+        VBoxContainer body = _shell.Body;
 
         foreach (OptimizeMode mode in new[] { OptimizeMode.Economy, OptimizeMode.Balanced, OptimizeMode.Quality, OptimizeMode.Profit })
         {
             if (!modeComparison.TryGetValue(mode, out OptimizationPlan? plan)) continue;
 
-            var card = new PanelContainer();
-            card.AddThemeStyleboxOverride("panel", new StyleBoxFlat { BgColor = InkSkin.Rooms.Cell, BorderColor = InkSkin.Rooms.Border, BorderWidthBottom = 1, BorderWidthTop = 1, BorderWidthLeft = 1, BorderWidthRight = 1 });
-            _body.AddChild(card);
+            var card = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            card.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+            {
+                BgColor = InkSkin.Rooms.Cell,
+                BorderColor = InkSkin.Rooms.Border,
+                BorderWidthBottom = 1,
+                BorderWidthTop = 1,
+                BorderWidthLeft = 1,
+                BorderWidthRight = 1
+            });
+            body.AddChild(card);
 
             var pad = new MarginContainer();
             pad.AddThemeConstantOverride("margin_left", 14);
@@ -357,7 +303,7 @@ internal static class PreviewModal
             pad.AddThemeConstantOverride("margin_bottom", 10);
             card.AddChild(pad);
 
-            var row = new HBoxContainer();
+            var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             row.AddThemeConstantOverride("separation", 12);
             pad.AddChild(row);
 
@@ -366,17 +312,13 @@ internal static class PreviewModal
             row.AddChild(info);
 
             string titleTxt = $"{UiTextHelper.ModeName(mode)}" + (mode == baseReq.Mode ? UiTextHelper.L(" [当前]", " [Active]") : "");
-            var titleLbl = new Label { Text = titleTxt };
-            UiType.Apply(titleLbl, UiType.Tier.Action);
-            titleLbl.AddThemeColorOverride("font_color", mode == baseReq.Mode ? InkSkin.Rooms.Gold : InkSkin.Rooms.Text);
-            info.AddChild(titleLbl);
+            info.AddChild(ModalShell.MakeWrapLabel(titleTxt, UiType.Tier.Action, mode == baseReq.Mode ? InkSkin.Rooms.Gold : InkSkin.Rooms.Text));
 
             if (!plan.CanCraft)
             {
-                var errLbl = new Label { Text = plan.Missing.FirstOrDefault()?.Reason ?? UiTextHelper.L("材料不足", "Cannot craft") };
-                UiType.Apply(errLbl, UiType.Tier.Caption);
-                errLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Warning);
-                info.AddChild(errLbl);
+                info.AddChild(ModalShell.MakeWrapLabel(
+                    plan.Missing.FirstOrDefault()?.Reason ?? UiTextHelper.L("材料不足", "Cannot craft"),
+                    UiType.Tier.Caption, InkSkin.Rooms.Warning));
             }
             else
             {
@@ -386,25 +328,19 @@ internal static class PreviewModal
                 string stats = UiTextHelper.L(
                     $"{UiTextHelper.TierName(plan.ResolvedTier)} {outName} ×{plan.Units} | 顶{plan.TopPct:0}% | 废{plan.WastePct:0.#}% | 估值{plan.TotalBaseCost} | 净利{(plan.ExpectedNetProfit >= 0 ? "+" : "")}{plan.ExpectedNetProfit:0} | 可炼{plan.MaxBatches}炉",
                     $"T{plan.ResolvedTier} {outName} ×{plan.Units} | Top {plan.TopPct:0}% | Waste {plan.WastePct:0.#}% | Val {plan.TotalBaseCost} | Net {(plan.ExpectedNetProfit >= 0 ? "+" : "")}{plan.ExpectedNetProfit:0} | ×{plan.MaxBatches}");
-                var statLbl = new Label { Text = stats };
-                UiType.Apply(statLbl, UiType.Tier.Caption);
-                statLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Text);
-                info.AddChild(statLbl);
+                info.AddChild(ModalShell.MakeWrapLabel(stats, UiType.Tier.Caption, InkSkin.Rooms.Text));
 
                 string mats = string.Join(" · ", plan.Inputs.Select(i => $"{UiTextHelper.ItemName(baseReq.Content, i.ItemId)} ×{i.Quantity}"));
-                var matLbl = new Label { Text = mats, AutowrapMode = TextServer.AutowrapMode.WordSmart };
-                UiType.Apply(matLbl, UiType.Tier.Caption);
-                matLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
-                info.AddChild(matLbl);
+                info.AddChild(ModalShell.MakeWrapLabel(mats, UiType.Tier.Caption, InkSkin.Rooms.Muted));
             }
 
             if (plan.CanCraft && onApplyMode != null)
             {
                 var applyBtn = MakeButton(UiTextHelper.L("选用", "Apply"), mode == baseReq.Mode);
-                applyBtn.CustomMinimumSize = new Vector2(84f, 36f);
+                applyBtn.CustomMinimumSize = new Vector2(100f, 44f);
                 applyBtn.Pressed += () =>
                 {
-                    if (_panel != null) _panel.Visible = false;
+                    Hide();
                     onApplyMode(mode, true);
                 };
                 row.AddChild(applyBtn);
@@ -418,7 +354,7 @@ internal static class PreviewModal
         {
             Text = text,
             FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(0f, 34f)
+            CustomMinimumSize = new Vector2(0f, 44f)
         };
         UiType.Apply(btn, UiType.Tier.Caption);
         InkSkin.VenueButton(btn);
@@ -428,42 +364,33 @@ internal static class PreviewModal
 
     private static void AddSectionHeader(string text, Color color)
     {
-        if (_body == null) return;
-        var lbl = new Label { Text = text };
-        UiType.Apply(lbl, UiType.Tier.Action);
-        lbl.AddThemeColorOverride("font_color", color);
-        _body.AddChild(lbl);
+        if (_shell == null) return;
+        _shell.Body.AddChild(ModalShell.MakeWrapLabel(text, UiType.Tier.Action, color));
     }
 
     private static void AddInfoLine(string text, Color color)
     {
-        if (_body == null) return;
-        var lbl = new Label { Text = text, AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        UiType.Apply(lbl, UiType.Tier.Caption);
-        lbl.AddThemeColorOverride("font_color", color);
-        _body.AddChild(lbl);
+        if (_shell == null) return;
+        _shell.Body.AddChild(ModalShell.MakeWrapLabel(text, UiType.Tier.Caption, color));
     }
 
     private static void AddKvRow(string key, string val, Color? valColor = null)
     {
-        if (_body == null) return;
-        var row = new HBoxContainer();
+        if (_shell == null) return;
+        var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         row.AddThemeConstantOverride("separation", 10);
-        _body.AddChild(row);
+        _shell.Body.AddChild(row);
 
-        var kLbl = new Label { Text = key + ":", CustomMinimumSize = new Vector2(180f, 0f) };
+        var kLbl = new Label
+        {
+            Text = key + ":",
+            CustomMinimumSize = new Vector2(240f, 0f),
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
         UiType.Apply(kLbl, UiType.Tier.Caption);
         kLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
         row.AddChild(kLbl);
 
-        var vLbl = new Label
-        {
-            Text = val,
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            AutowrapMode = TextServer.AutowrapMode.WordSmart
-        };
-        UiType.Apply(vLbl, UiType.Tier.Caption);
-        vLbl.AddThemeColorOverride("font_color", valColor ?? InkSkin.Rooms.Text);
-        row.AddChild(vLbl);
+        row.AddChild(ModalShell.MakeWrapLabel(val, UiType.Tier.Caption, valColor ?? InkSkin.Rooms.Text));
     }
 }

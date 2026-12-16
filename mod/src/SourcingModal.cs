@@ -10,13 +10,18 @@ namespace CraftingOptimizer;
 
 internal static class SourcingModal
 {
-    private static CanvasLayer? _layer;
-    private static PanelContainer? _panel;
-    private static VBoxContainer? _body;
+    private static ModalShell? _shell;
 
     private static int _tabIndex; // 0 = Current, 1 = Shopping Basket
     private static string _copiedNote = string.Empty;
     private static bool _subtractOwnedInBasket = true;
+    private static string? _lastSingleItemId;
+
+    public static bool IsOpen => _shell?.IsOpen == true;
+
+    public static void Hide() => _shell?.Hide();
+
+    public static string? ActiveSingleItemId => IsOpen && _tabIndex == 0 ? _lastSingleItemId : null;
 
     public static void Show(
         Node host,
@@ -27,108 +32,48 @@ internal static class SourcingModal
         Func<string, SourcingSummary>? onRefreshSummary = null)
     {
         EnsureBuilt(host);
-        if (_panel == null || _body == null) return;
+        if (_shell == null) return;
 
         ShoppingBasket.EnsureWorld(world);
         _copiedNote = string.Empty;
         _tabIndex = 0;
+        _lastSingleItemId = summary.Items.Count == 1 ? summary.Items[0].ItemId : null;
         Rebuild(host, world, content, summary, onProtectionChanged, onRefreshSummary);
-        _panel.Visible = true;
+        _shell.Show();
     }
 
     public static void ShowBasket(Node host, WorldSnapshot world, IContentCatalog content, Action? onProtectionChanged = null)
     {
         EnsureBuilt(host);
-        if (_panel == null || _body == null) return;
+        if (_shell == null) return;
 
         ShoppingBasket.EnsureWorld(world);
         _copiedNote = string.Empty;
         _tabIndex = 1;
+        _lastSingleItemId = null;
         var emptyCurrent = new SourcingSummary(
             Array.Empty<ItemSourcingReport>(),
             Array.Empty<(string, string, string, int, int, int)>(),
             Array.Empty<CountyShoppingGroup>(),
             0, 0, ModConfig.Current.SourcingSortMode);
         Rebuild(host, world, content, emptyCurrent, onProtectionChanged, null);
-        _panel.Visible = true;
+        _shell.Show();
     }
 
     private static void EnsureBuilt(Node host)
     {
-        if (_layer != null && GodotObject.IsInstanceValid(_layer)) return;
+        if (_shell != null && GodotObject.IsInstanceValid(_shell.Layer)) return;
 
         Node root = host.GetTree().Root;
-        var layer = new CanvasLayer { Name = "CraftingOptSourcingLayer", Layer = 143 };
-        root.AddChild(layer);
-        _layer = layer;
-
-        var theme = new Theme { DefaultFontSize = UiType.Size(UiType.Tier.Body) };
-        if (UiFonts.Body != null) theme.DefaultFont = UiFonts.Body;
-
-        var panel = new PanelContainer
-        {
-            Visible = false,
-            Theme = theme,
-            MouseFilter = Control.MouseFilterEnum.Stop,
-            AnchorLeft = 0.5f,
-            AnchorRight = 0.5f,
-            AnchorTop = 0.5f,
-            AnchorBottom = 0.5f,
-            OffsetLeft = -580f,
-            OffsetRight = 580f,
-            OffsetTop = -410f,
-            OffsetBottom = 410f
-        };
-        panel.AddThemeStyleboxOverride("panel", InkSkin.SharedPanel());
-        layer.AddChild(panel);
-        _panel = panel;
-
-        var padding = new MarginContainer();
-        padding.AddThemeConstantOverride("margin_left", 28);
-        padding.AddThemeConstantOverride("margin_top", 20);
-        padding.AddThemeConstantOverride("margin_right", 28);
-        padding.AddThemeConstantOverride("margin_bottom", 20);
-        panel.AddChild(padding);
-
-        var outer = new VBoxContainer();
-        outer.AddThemeConstantOverride("separation", 10);
-        padding.AddChild(outer);
-
-        var header = new HBoxContainer();
-        header.AddThemeConstantOverride("separation", 10);
-        outer.AddChild(header);
-
-        var title = new Label
-        {
-            Text = UiTextHelper.L("寻材与采购助手", "Material Sourcing & Shopping Assistant"),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        UiType.Apply(title, UiType.Tier.Title);
-        title.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-        header.AddChild(title);
-
-        var close = new Button
-        {
-            Text = "×",
-            FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(40f, 40f)
-        };
-        UiType.Apply(close, UiType.Tier.Action);
-        InkSkin.VenueButton(close);
-        close.Pressed += () => { if (_panel != null) _panel.Visible = false; };
-        header.AddChild(close);
-
-        var scroll = new ScrollContainer
-        {
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
-        };
-        outer.AddChild(scroll);
-
-        _body = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        _body.AddThemeConstantOverride("separation", 8);
-        scroll.AddChild(_body);
+        _shell = ModalShell.Build(
+            root,
+            "CraftingOptSourcingLayer",
+            143,
+            UiTextHelper.L("寻材与采购助手", "Material Sourcing & Shopping Assistant"),
+            anchorLeft: 0.08f,
+            anchorRight: 0.92f,
+            anchorTop: 0.07f,
+            anchorBottom: 0.93f);
     }
 
     private static void Rebuild(
@@ -139,17 +84,22 @@ internal static class SourcingModal
         Action? onProtectionChanged,
         Func<string, SourcingSummary>? onRefreshSummary)
     {
-        if (_body == null) return;
-        foreach (Node child in _body.GetChildren()) child.QueueFree();
+        if (_shell == null) return;
+        VBoxContainer body = _shell.Body;
+        foreach (Node child in body.GetChildren())
+        {
+            body.RemoveChild(child);
+            child.QueueFree();
+        }
 
         SourcingSummary activeSummary = _tabIndex == 1
             ? ShoppingBasket.BuildSummary(world, content, ModConfig.Current.SourcingSortMode, _subtractOwnedInBasket)
             : currentSummary;
+        _lastSingleItemId = _tabIndex == 0 && activeSummary.Items.Count == 1 ? activeSummary.Items[0].ItemId : null;
 
-        // Top toolbar: Tabs + Sort + Discovery toggle
-        var bar = new HBoxContainer();
-        bar.AddThemeConstantOverride("separation", 6);
-        _body.AddChild(bar);
+        // Top toolbar: Tabs + Sort + Discovery toggle (wrapping HFlowContainer)
+        var bar = ModalShell.MakeFlow(8, 8);
+        body.AddChild(bar);
 
         var tabCur = MakeBtn(UiTextHelper.L("当前寻材", "Current"), _tabIndex == 0);
         tabCur.Pressed += () =>
@@ -166,8 +116,6 @@ internal static class SourcingModal
             Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
         };
         bar.AddChild(tabBasket);
-
-        bar.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
 
         foreach (string sm in new[] { "cheapest", "most_stock", "closest", "fastest", "easiest" })
         {
@@ -195,9 +143,8 @@ internal static class SourcingModal
         bar.AddChild(fogBtn);
 
         // Action row for Shopping Basket or Copy Checklist
-        var actRow = new HBoxContainer();
-        actRow.AddThemeConstantOverride("separation", 8);
-        _body.AddChild(actRow);
+        var actRow = ModalShell.MakeFlow(8, 8);
+        body.AddChild(actRow);
 
         var copyBtn = MakeBtn(UiTextHelper.L("复制采购清单", "Copy Checklist"), false);
         copyBtn.Pressed += () =>
@@ -237,7 +184,7 @@ internal static class SourcingModal
 
         if (!string.IsNullOrEmpty(_copiedNote))
         {
-            var noteLbl = new Label { Text = _copiedNote };
+            var noteLbl = new Label { Text = _copiedNote, VerticalAlignment = VerticalAlignment.Center };
             UiType.Apply(noteLbl, UiType.Tier.Caption);
             noteLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
             actRow.AddChild(noteLbl);
@@ -245,58 +192,39 @@ internal static class SourcingModal
 
         if (!string.IsNullOrEmpty(activeSummary.OverallRecommendation))
         {
-            var recLbl = new Label { Text = activeSummary.OverallRecommendation };
-            UiType.Apply(recLbl, UiType.Tier.Caption);
-            recLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
-            _body.AddChild(recLbl);
+            body.AddChild(ModalShell.MakeWrapLabel(activeSummary.OverallRecommendation, UiType.Tier.Caption, InkSkin.Rooms.Positive));
         }
 
         // Grouped Shopping Route by County -> Location -> Vendor
         if (activeSummary.GroupedShopping.Count > 0)
         {
-            var shopHdr = new Label
-            {
-                Text = UiTextHelper.L(
+            body.AddChild(ModalShell.MakeWrapLabel(
+                UiTextHelper.L(
                     $"分郡采购路线（材料约 {activeSummary.EstimatedTotalStones} 灵石" + (activeSummary.EstimatedTeleportStones > 0 ? $" + 传送约 {activeSummary.EstimatedTeleportStones} 灵石" : "") + "）",
-                    $"Grouped Shopping Route (Est. {activeSummary.EstimatedTotalStones} stones" + (activeSummary.EstimatedTeleportStones > 0 ? $" + {activeSummary.EstimatedTeleportStones} TP" : "") + ")")
-            };
-            UiType.Apply(shopHdr, UiType.Tier.Action);
-            shopHdr.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-            _body.AddChild(shopHdr);
+                    $"Grouped Shopping Route (Est. {activeSummary.EstimatedTotalStones} stones" + (activeSummary.EstimatedTeleportStones > 0 ? $" + {activeSummary.EstimatedTeleportStones} TP" : "") + ")"),
+                UiType.Tier.Action, InkSkin.Rooms.Gold));
 
             foreach (CountyShoppingGroup cg in activeSummary.GroupedShopping)
             {
                 string tpTag = cg.TeleportAvailable
                     ? UiTextHelper.L($"可传送 ({cg.TeleportCostStones}灵石)", $"Teleport ({cg.TeleportCostStones}s)")
                     : UiTextHelper.L($"陆行 {cg.TravelDays}日", $"Overland {cg.TravelDays}d");
-                var cgLbl = new Label
-                {
-                    Text = $"  [{cg.CountyName}]  {tpTag}  ·  {UiTextHelper.L("小计", "Sub")} {cg.SubtotalStones} {UiTextHelper.L("灵石", "stones")}"
-                };
-                UiType.Apply(cgLbl, UiType.Tier.Body);
-                cgLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-                _body.AddChild(cgLbl);
+                body.AddChild(ModalShell.MakeWrapLabel(
+                    $"  [{cg.CountyName}]  {tpTag}  ·  {UiTextHelper.L("小计", "Sub")} {cg.SubtotalStones} {UiTextHelper.L("灵石", "stones")}",
+                    UiType.Tier.Body, InkSkin.Rooms.Gold));
 
                 foreach (ShoppingStop stop in cg.Stops)
                 {
-                    var stopLbl = new Label
-                    {
-                        Text = $"      • {stop.LocationName} · {stop.SlotName} ({stop.SubtotalStones} {UiTextHelper.L("灵石", "st")})"
-                    };
-                    UiType.Apply(stopLbl, UiType.Tier.Caption);
-                    stopLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Text);
-                    _body.AddChild(stopLbl);
+                    body.AddChild(ModalShell.MakeWrapLabel(
+                        $"      • {stop.LocationName} · {stop.SlotName} ({stop.SubtotalStones} {UiTextHelper.L("灵石", "st")})",
+                        UiType.Tier.Caption, InkSkin.Rooms.Text));
 
                     foreach (ShoppingLine ln in stop.Lines)
                     {
                         string notePart = string.IsNullOrEmpty(ln.Note) ? "" : $" [{ln.Note}]";
-                        var lineLbl = new Label
-                        {
-                            Text = $"          - {ln.ItemName} ×{ln.Qty} @ {ln.UnitPrice} = {ln.TotalStones}{notePart}"
-                        };
-                        UiType.Apply(lineLbl, UiType.Tier.Caption);
-                        lineLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
-                        _body.AddChild(lineLbl);
+                        body.AddChild(ModalShell.MakeWrapLabel(
+                            $"          - {ln.ItemName} ×{ln.Qty} @ {ln.UnitPrice} = {ln.TotalStones}{notePart}",
+                            UiType.Tier.Caption, InkSkin.Rooms.Muted));
                     }
                 }
             }
@@ -304,15 +232,11 @@ internal static class SourcingModal
 
         if (activeSummary.Items.Count == 0)
         {
-            var empty = new Label
-            {
-                Text = _tabIndex == 1
+            body.AddChild(ModalShell.MakeWrapLabel(
+                _tabIndex == 1
                     ? UiTextHelper.L("采购清单为空。可在配方筹算或寻材卡片中点击「+清单」加入。", "Shopping list is empty. Add missing items from Planner or Sourcing.")
-                    : UiTextHelper.L("当前材料已齐备，或暂无可查询的目标材料。", "No missing materials to source for the current setup.")
-            };
-            UiType.Apply(empty, UiType.Tier.Body);
-            empty.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
-            _body.AddChild(empty);
+                    : UiTextHelper.L("当前材料已齐备，或暂无可查询的目标材料。", "No missing materials to source for the current setup."),
+                UiType.Tier.Body, InkSkin.Rooms.Muted));
             return;
         }
 
@@ -320,33 +244,51 @@ internal static class SourcingModal
 
         foreach (ItemSourcingReport item in activeSummary.Items)
         {
-            var rowBox = new HBoxContainer();
-            rowBox.AddThemeConstantOverride("separation", 6);
-            _body.AddChild(rowBox);
+            var card = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            card.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+            {
+                BgColor = InkSkin.Rooms.Cell,
+                BorderColor = InkSkin.Rooms.Border,
+                BorderWidthLeft = 1,
+                BorderWidthRight = 1,
+                BorderWidthTop = 1,
+                BorderWidthBottom = 1,
+                CornerRadiusTopLeft = 6,
+                CornerRadiusTopRight = 6,
+                CornerRadiusBottomLeft = 6,
+                CornerRadiusBottomRight = 6,
+                ContentMarginLeft = 14,
+                ContentMarginRight = 14,
+                ContentMarginTop = 10,
+                ContentMarginBottom = 10
+            });
+            body.AddChild(card);
+
+            var cardCol = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            cardCol.AddThemeConstantOverride("separation", 6);
+            card.AddChild(cardCol);
 
             string needTxt = item.Needed > 0
                 ? (item.ShortfallQty > 0
                     ? UiTextHelper.L($" | 需{item.Needed}(缺{item.ShortfallQty})", $" | Need {item.Needed} (Short {item.ShortfallQty})")
                     : UiTextHelper.L($" | 需{item.Needed}", $" | Need {item.Needed}"))
                 : string.Empty;
-            string stockTotTxt = UiTextHelper.L($" | 总存:{item.TotalShopStock}采:{item.TotalGatherStock}", $" | Shop:{item.TotalShopStock} Gather:{item.TotalGatherStock}");
-            var nameLbl = new Label
-            {
-                Text = $"{UiTextHelper.TierName(item.Tier)} {item.ItemName} ({UiTextHelper.L($"有 {item.Owned}", $"Own {item.Owned}")}{needTxt}{stockTotTxt})",
-                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-            };
-            UiType.Apply(nameLbl, UiType.Tier.Action);
-            nameLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-            rowBox.AddChild(nameLbl);
+            string stockTotTxt = UiTextHelper.L($" | 总存:{item.TotalShopStock} 采:{item.TotalGatherStock}", $" | Shop:{item.TotalShopStock} Gather:{item.TotalGatherStock}");
+            cardCol.AddChild(ModalShell.MakeWrapLabel(
+                $"{UiTextHelper.TierName(item.Tier)} {item.ItemName} ({UiTextHelper.L($"有 {item.Owned}", $"Own {item.Owned}")}{needTxt}{stockTotTxt})",
+                UiType.Tier.Action, InkSkin.Rooms.Gold));
 
-            // Bulk target quantity stepper for single-item lookup
+            // Controls row (wrapping HFlowContainer)
+            var ctrlFlow = ModalShell.MakeFlow(6, 6);
+            cardCol.AddChild(ctrlFlow);
+
             if (isSingleLookup)
             {
                 foreach (int delta in new[] { -5, -1, 1, 5, 10 })
                 {
                     string lbl = delta > 0 ? $"+{delta}" : delta.ToString();
                     var qBtn = MakeBtn(lbl, false);
-                    qBtn.CustomMinimumSize = new Vector2(32f, 30f);
+                    qBtn.CustomMinimumSize = new Vector2(56f, 44f);
                     qBtn.Pressed += () =>
                     {
                         int nextQty = Math.Max(0, item.Needed + delta);
@@ -354,14 +296,14 @@ internal static class SourcingModal
                         Rebuild(host, world, content, next, onProtectionChanged,
                             s => MaterialSourcingService.BuildSingleItemSummary(world, content, item.ItemId, nextQty, s));
                     };
-                    rowBox.AddChild(qBtn);
+                    ctrlFlow.AddChild(qBtn);
                 }
             }
 
             // Per-item reserve stepper
             int curRes = ModConfig.Current.GetReserveFor(item.ItemId);
             var resMinus = MakeBtn("-", false);
-            resMinus.CustomMinimumSize = new Vector2(28f, 30f);
+            resMinus.CustomMinimumSize = new Vector2(44f, 44f);
             resMinus.Pressed += () =>
             {
                 ModConfig.Current.SetReserveFor(item.ItemId, Math.Max(0, curRes - 1));
@@ -369,14 +311,14 @@ internal static class SourcingModal
                 var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : currentSummary;
                 Rebuild(host, world, content, next, onProtectionChanged, onRefreshSummary);
             };
-            rowBox.AddChild(resMinus);
+            ctrlFlow.AddChild(resMinus);
 
-            var resLbl = new Label { Text = UiTextHelper.L($"留{curRes}", $"Res:{curRes}") };
+            var resLbl = new Label { Text = UiTextHelper.L($"留{curRes}", $"Res:{curRes}"), VerticalAlignment = VerticalAlignment.Center };
             UiType.Apply(resLbl, UiType.Tier.Caption);
-            rowBox.AddChild(resLbl);
+            ctrlFlow.AddChild(resLbl);
 
             var resPlus = MakeBtn("+", false);
-            resPlus.CustomMinimumSize = new Vector2(28f, 30f);
+            resPlus.CustomMinimumSize = new Vector2(44f, 44f);
             resPlus.Pressed += () =>
             {
                 ModConfig.Current.SetReserveFor(item.ItemId, curRes + 1);
@@ -384,7 +326,7 @@ internal static class SourcingModal
                 var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : currentSummary;
                 Rebuild(host, world, content, next, onProtectionChanged, onRefreshSummary);
             };
-            rowBox.AddChild(resPlus);
+            ctrlFlow.AddChild(resPlus);
 
             bool isProt = ModConfig.Current.IsProtected(item.ItemId);
             var protBtn = MakeBtn(isProt ? UiTextHelper.L("已保护", "Prot") : UiTextHelper.L("保护", "Protect"), isProt);
@@ -395,7 +337,7 @@ internal static class SourcingModal
                 var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : currentSummary;
                 Rebuild(host, world, content, next, onProtectionChanged, onRefreshSummary);
             };
-            rowBox.AddChild(protBtn);
+            ctrlFlow.AddChild(protBtn);
 
             if (_tabIndex == 1)
             {
@@ -405,7 +347,7 @@ internal static class SourcingModal
                     ShoppingBasket.Remove(item.ItemId);
                     Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
                 };
-                rowBox.AddChild(remBtn);
+                ctrlFlow.AddChild(remBtn);
             }
             else
             {
@@ -416,24 +358,21 @@ internal static class SourcingModal
                     ShoppingBasket.Add(item.ItemId, addQty, item.ItemName, world);
                     Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
                 };
-                rowBox.AddChild(addBasketBtn);
+                ctrlFlow.AddChild(addBasketBtn);
             }
 
             var codexBtn = MakeBtn(UiTextHelper.L("万物谱", "Codex"), false);
             codexBtn.Pressed += () =>
             {
-                if (_panel != null) _panel.Visible = false;
-                var openHost = (host as Control) ?? _panel;
+                Hide();
+                var openHost = (host as Control) ?? _shell.Panel;
                 if (openHost != null) ItemCodexWindow.Open(openHost, item.ItemId);
             };
-            rowBox.AddChild(codexBtn);
+            ctrlFlow.AddChild(codexBtn);
 
             if (!string.IsNullOrEmpty(item.Recommendation))
             {
-                var irec = new Label { Text = "    " + item.Recommendation };
-                UiType.Apply(irec, UiType.Tier.Caption);
-                irec.AddThemeColorOverride("font_color", InkSkin.Rooms.Positive);
-                _body.AddChild(irec);
+                cardCol.AddChild(ModalShell.MakeWrapLabel("    " + item.Recommendation, UiType.Tier.Caption, InkSkin.Rooms.Positive));
             }
 
             // Shops
@@ -451,14 +390,11 @@ internal static class SourcingModal
                 string bulkTag = item.Needed > 1 && s.MarginalTotalForNeed > 0
                     ? UiTextHelper.L($" | {Math.Min(item.Needed, s.Stock)}件实付{s.MarginalTotalForNeed}s", $" | {Math.Min(item.Needed, s.Stock)}@{s.MarginalTotalForNeed}s")
                     : "";
-                var sl = new Label
-                {
-                    Text = UiTextHelper.L(
+                cardCol.AddChild(ModalShell.MakeWrapLabel(
+                    UiTextHelper.L(
                         $"    [坊市] {s.CountyName}·{s.LocationName}·{s.SlotName} | 存{s.Stock} | 首件{s.UnitPrice}灵石{bulkTag} | {travelTxt}{usedTag}{poolTag}",
-                        $"    [Shop] {s.CountyName}·{s.LocationName}·{s.SlotName} | Stock {s.Stock} | {s.UnitPrice}s{bulkTag} | {travelTxt}{usedTag}{poolTag}")
-                };
-                UiType.Apply(sl, UiType.Tier.Caption);
-                _body.AddChild(sl);
+                        $"    [Shop] {s.CountyName}·{s.LocationName}·{s.SlotName} | Stock {s.Stock} | {s.UnitPrice}s{bulkTag} | {travelTxt}{usedTag}{poolTag}"),
+                    UiType.Tier.Caption));
             }
 
             // Out-of-stock shops with accurate restock info
@@ -473,15 +409,11 @@ internal static class SourcingModal
                     RestockKind.DepletedFunds => UiTextHelper.L("掌柜资金耗尽暂不补货", "Shop funds depleted"),
                     _ => UiTextHelper.L("无自动补货", "No auto-restock")
                 };
-                var ol = new Label
-                {
-                    Text = UiTextHelper.L(
+                cardCol.AddChild(ModalShell.MakeWrapLabel(
+                    UiTextHelper.L(
                         $"    [售罄] {oos.CountyName}·{oos.LocationName}·{oos.SlotName} | 暂无存货 ({restockTxt})",
-                        $"    [Out] {oos.CountyName}·{oos.LocationName}·{oos.SlotName} | Out of stock ({restockTxt})")
-                };
-                UiType.Apply(ol, UiType.Tier.Caption);
-                ol.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
-                _body.AddChild(ol);
+                        $"    [Out] {oos.CountyName}·{oos.LocationName}·{oos.SlotName} | Out of stock ({restockTxt})"),
+                    UiType.Tier.Caption, InkSkin.Rooms.Muted));
             }
 
             // Gathers
@@ -492,33 +424,26 @@ internal static class SourcingModal
                     : UiTextHelper.L($"{g.BestTotalDays}日", $"{g.BestTotalDays}d");
                 string capTxt = g.StockCapacity > 0 ? $"/{g.StockCapacity}" : "";
                 string regenTxt = g.DailyRegen > 0 ? UiTextHelper.L($" | 再生{g.DailyRegen:0.##}/日", $" | +{g.DailyRegen:0.##}/d") : "";
-                var gl = new Label
-                {
-                    Text = UiTextHelper.L(
+                cardCol.AddChild(ModalShell.MakeWrapLabel(
+                    UiTextHelper.L(
                         $"    [采集] {g.CountyName}·{g.LocationName}·{g.SlotName} | 存{g.Stock}{capTxt} | 约{g.DailyRate:0.##}/日{regenTxt} | {g.AccessNote} | {travelTxt}",
-                        $"    [Gather] {g.CountyName}·{g.LocationName}·{g.SlotName} | Stock {g.Stock}{capTxt} | ~{g.DailyRate:0.##}/d{regenTxt} | {g.AccessNote} | {travelTxt}")
-                };
-                UiType.Apply(gl, UiType.Tier.Caption);
-                _body.AddChild(gl);
+                        $"    [Gather] {g.CountyName}·{g.LocationName}·{g.SlotName} | Stock {g.Stock}{capTxt} | ~{g.DailyRate:0.##}/d{regenTxt} | {g.AccessNote} | {travelTxt}"),
+                    UiType.Tier.Caption));
             }
 
             // Other sources (Beast, Garden, Ruins, Sect, Craftable, etc.)
             foreach (OtherSourceEntry os in item.OtherSources)
             {
-                var osl = new Label { Text = $"    [{os.Label}] {os.Detail}" };
-                UiType.Apply(osl, UiType.Tier.Caption);
-                osl.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
-                _body.AddChild(osl);
+                cardCol.AddChild(ModalShell.MakeWrapLabel($"    [{os.Label}] {os.Detail}", UiType.Tier.Caption, InkSkin.Rooms.Muted));
             }
 
             // Alternatives (clearly separated, clickable to inspect)
             if (item.AlternativeItemIds.Count > 0)
             {
-                var altRow = new HBoxContainer();
-                altRow.AddThemeConstantOverride("separation", 6);
-                _body.AddChild(altRow);
+                var altRow = ModalShell.MakeFlow(6, 6);
+                cardCol.AddChild(altRow);
 
-                var altLbl = new Label { Text = UiTextHelper.L("    [替代料]", "    [Alternatives]") };
+                var altLbl = new Label { Text = UiTextHelper.L("    [替代料]", "    [Alternatives]"), VerticalAlignment = VerticalAlignment.Center };
                 UiType.Apply(altLbl, UiType.Tier.Caption);
                 altLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
                 altRow.AddChild(altLbl);
@@ -548,10 +473,7 @@ internal static class SourcingModal
                     if (uses.EngravingTiers.Count > 0) parts.Add(UiTextHelper.L($"刻纹: {string.Join("/", uses.EngravingTiers)}品", $"Engrave: T{string.Join("/T", uses.EngravingTiers)}"));
                     if (parts.Count > 0)
                     {
-                        var ul = new Label { Text = "    " + UiTextHelper.L("用途：", "Used in: ") + string.Join(" | ", parts) };
-                        UiType.Apply(ul, UiType.Tier.Caption);
-                        ul.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
-                        _body.AddChild(ul);
+                        cardCol.AddChild(ModalShell.MakeWrapLabel("    " + UiTextHelper.L("用途：", "Used in: ") + string.Join(" | ", parts), UiType.Tier.Caption, InkSkin.Rooms.Muted));
                     }
                 }
             }
@@ -559,14 +481,11 @@ internal static class SourcingModal
             if (item.Shops.Count == 0 && item.Gathers.Count == 0 && item.OtherSources.Count == 0)
             {
                 string msg = item.HasUndiscoveredHidden
-                    ? UiTextHelper.L("    暂无已见闻的来源（点击右上「仅见闻」切换为「已透视」查看全部）",
+                    ? UiTextHelper.L("    暂无已见闻的来源（点击上方「仅见闻」切换为「已透视」查看全部）",
                         "    No discovered sources yet (toggle 'Known' -> 'All' above to reveal).")
                     : UiTextHelper.L("    暂无在售或可采集点（可点「万物谱」查看详情）",
                         "    No active shop/gather sites (click Codex for details).");
-                var ml = new Label { Text = msg };
-                UiType.Apply(ml, UiType.Tier.Caption);
-                ml.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
-                _body.AddChild(ml);
+                cardCol.AddChild(ModalShell.MakeWrapLabel(msg, UiType.Tier.Caption, InkSkin.Rooms.Muted));
             }
         }
     }
@@ -577,7 +496,7 @@ internal static class SourcingModal
         {
             Text = text,
             FocusMode = Control.FocusModeEnum.None,
-            CustomMinimumSize = new Vector2(0f, 30f)
+            CustomMinimumSize = new Vector2(0f, 44f)
         };
         UiType.Apply(btn, UiType.Tier.Caption);
         InkSkin.VenueButton(btn);
