@@ -1,8 +1,8 @@
-# Crafting Optimizer & Material Planner / 炼制筹算 — Smart Fill, Recipe Planning, Previews & Sourcing (V1.0.2)
+# Crafting Optimizer & Material Planner / 炼制筹算 — Smart Fill, Recipe Planning, Previews & Sourcing (V1.1.0)
 
-Non-cheating crafting quality-of-life and planning mod for **Guixu: Mortal Realm** (V1.0.2), supporting **Alchemy (炼丹)**, **Artificing (炼器)**, **Talismans (符箓)**, **Arrays (阵法)**, **Gear Refining (重炼)**, **Engraving (刻纹)**, and **Cave Facility Upgrades (洞府升级)**.
+Non-cheating crafting quality-of-life and planning mod for **Guixu: Mortal Realm** (V1.1.0), supporting **Alchemy (炼丹)**, **Artificing (炼器)**, **Talismans (符箓)**, **Arrays (阵法)**, **Gear Refining (重炼)**, **Engraving (刻纹)**, and **Cave Facility Upgrades (洞府升级)**.
 
-## Features (v2.1.1)
+## Features (v2.1.3)
 
 - **4 Direct Optimization Modes (+ Vanilla), Orthogonal to Save Mats:**
   - **Economy (省料):** Minimum market-aware cost for the exact target grade (exploits mixed-grade combinations like G4+G1 for G2 whenever game rules allow, jointly solves multi-`tier=true` slots for Talismans/Meals, and handles Batch/0-fill-slot recipes).

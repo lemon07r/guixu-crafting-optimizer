@@ -783,8 +783,64 @@ internal static class Program
             "Normal items must not be PatternLocked");
         Assert(catalog.CraftModel.RecipeBooks != null, "RecipeBooksDefinition must exist in catalog");
 
+        // 6. Verify v1.1.0 sunken_gate_iron_bank sourcing (County 02, Grade 2 node) & free player-clan gather access
+        var ironCountyId = "human.country.playable_01.county.02";
+        var skilledPlayer = world.PlayerCharacter with
+        {
+            Realm = "筑基",
+            Crafts = new CraftState(
+                new Dictionary<string, int>(StringComparer.Ordinal)
+                {
+                    ["灵矿"] = 5,
+                    ["灵植"] = 5,
+                    ["炼器"] = 5
+                },
+                new Dictionary<string, int>(StringComparer.Ordinal))
+        };
+        var county2World = world with
+        {
+            CountyIds = world.CountyIds.Contains(ironCountyId, StringComparer.Ordinal)
+                ? world.CountyIds
+                : world.CountyIds.Concat(new[] { ironCountyId }).ToArray(),
+            Characters = world.Characters.Select(c => c.PersonId == skilledPlayer.PersonId ? skilledPlayer : c).ToArray()
+        };
+        var ironSum = MaterialSourcingService.BuildSingleItemSummary(county2World, catalog, "item.sunken_gate_iron", 1, "cheapest");
+        Assert(ironSum.Items.Count == 1 && ironSum.Items[0].Gathers.Any(g => g.SlotId.Contains("sunken_gate_iron_bank", StringComparison.Ordinal)),
+            "v1.1.0 Sourcing must discover sunken_gate_iron_bank for item.sunken_gate_iron");
+
+        var authority = new LocationAuthority(catalog);
+        var sectFieldSlot = catalog.LocationInteriors
+            .Where(i => county2World.CountyIds.Contains(CountyRef.Of(i.LocationId) ?? "", StringComparer.Ordinal)
+                && authority.OwnerOf(county2World, i.LocationId).Kind != LocationOwnerKind.Organization)
+            .SelectMany(i => i.Slots.Select(s => (Loc: i.LocationId, Slot: s)))
+            .FirstOrDefault(x => GatherAccessRules.IsSectField(x.Slot) && !string.IsNullOrEmpty(x.Slot.YieldItemId));
+        if (sectFieldSlot.Slot == null)
+        {
+            // Fallback: pick any sect field in county2World and replace its owning org with org.clan
+            sectFieldSlot = catalog.LocationInteriors
+                .Where(i => county2World.CountyIds.Contains(CountyRef.Of(i.LocationId) ?? "", StringComparer.Ordinal))
+                .SelectMany(i => i.Slots.Select(s => (Loc: i.LocationId, Slot: s)))
+                .First(x => GatherAccessRules.IsSectField(x.Slot) && !string.IsNullOrEmpty(x.Slot.YieldItemId));
+        }
+        var clanOrg = new OrganizationState("org.clan", "clan", "TestClan", sectFieldSlot.Loc, skilledPlayer.GroupId,
+            ExtraMembers: new[] { new OrganizationExtraMember(skilledPlayer.PersonId, "族长") },
+            HoldingLocations: new[] { sectFieldSlot.Loc });
+        var clanWorld = county2World with
+        {
+            Organizations = (county2World.Organizations ?? Array.Empty<OrganizationState>())
+                .Where(o => o.Id != "org.clan" && !(o.HoldingLocations?.Contains(sectFieldSlot.Loc, StringComparer.Ordinal) ?? false))
+                .Concat(new[] { clanOrg })
+                .ToArray()
+        };
+        var clanAccess = GatherAccessRules.Of(catalog, clanWorld, skilledPlayer, sectFieldSlot.Slot, sectFieldSlot.Loc);
+        Assert(clanAccess.Kind == GatherAccessKind.Member && clanAccess.ContributionCost == 0,
+            $"Expected GatherAccessKind.Member with ContributionCost==0 for player-clan field, got {clanAccess}");
+        var clanSum = MaterialSourcingService.BuildSingleItemSummary(clanWorld, catalog, sectFieldSlot.Slot.YieldItemId!, 1, "cheapest");
+        Assert(clanSum.Items.Count == 1 && clanSum.Items[0].Gathers.Any(g => g.AccessTier == 0 && (g.AccessNote.Contains("免费") || g.AccessNote.Contains("Free"))),
+            "Free player-clan managed field must report AccessTier == 0 and Clan (Free)");
+
         ModConfig.Current.RevealUndiscoveredSources = false;
-        Console.WriteLine("  PASS: Full gather stock, Closest local priority, Most Stock bulk, Hotkey chord parser, and v1.0.2 checks verified.");
+        Console.WriteLine("  PASS: Full gather stock, Closest local priority, Most Stock bulk, Hotkey chord parser, and v1.1.0 checks verified.");
     }
 
     private static int VerifyAllThreeModsLoader()
@@ -828,11 +884,11 @@ internal static class Program
                 || f.FieldType == typeof(System.Reflection.PropertyInfo))
             {
                 object? val = f.GetValue(null);
-                Assert(val != null, $"CraftingUiPatches.{f.Name} must resolve to non-null on game v1.0.2");
+                Assert(val != null, $"CraftingUiPatches.{f.Name} must resolve to non-null on game v1.1.0");
                 checkedRefs++;
             }
         }
-        Console.WriteLine($"  PASS: Verified {checkedRefs} CraftingUiPatches reflection refs against v1.0.2.");
+        Console.WriteLine($"  PASS: Verified {checkedRefs} CraftingUiPatches reflection refs against v1.1.0.");
         return loaded.Problems.Count == 0 && loaded.Loaded.Count == 3 ? 0 : 1;
     }
 }

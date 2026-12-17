@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.1.3 (game 1.1.0)
+
+- **v1.1.0 Compatibility & Clan Gather Access**:
+  - Updated `gameVersion` to `1.1.0` and verified all 44 `CraftingUiPatches` reflection/Harmony hooks and `ItemCodexWindow` Pinyin search compatibility against v1.1.0.
+  - Updated `MaterialSourcingService` to read live `GatherAccess.ContributionCost` so v1.1.0 free player-clan managed fields (`ContributionCost == 0`) are labeled `Clan (Free)` / `家族(免费)` with `accessTier = 0` instead of being penalized as `Sect (20 contrib/d)` in `cheapest`/`easiest` sorts.
+  - Updated `CraftPreviewBuilder.EvaluatePlaced` to respect `req.Commissioned` and `CraftingService.RecipeCapOf` caps consistently with `CraftOptimizer`.
+
 ## v2.1.2 (game 1.0.2)
 
 - **Compendium Watch/Follow Fix (`AfterCodexBuildPage`)**:

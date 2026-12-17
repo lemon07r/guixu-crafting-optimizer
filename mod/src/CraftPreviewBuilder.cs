@@ -162,11 +162,21 @@ public static class CraftPreviewBuilder
                 BlockedProtectedItems: Array.Empty<string>());
         }
 
+        int effectiveCraftCap = req.Commissioned ? 9 : Math.Max(1, craftTier);
+        ItemDefinition? prefItem = !string.IsNullOrEmpty(req.PreferredOutputId) ? content.Items.Find(req.PreferredOutputId) : null;
+        if (!req.Commissioned && RecipeBooks.IsPlayer(req.Owner))
+        {
+            int recipeCap = new CraftingService(content).RecipeCapOf(req.Owner, req.Recipe, prefItem);
+            if (recipeCap > 0 && recipeCap < effectiveCraftCap)
+            {
+                effectiveCraftCap = recipeCap;
+            }
+        }
         int rawTier = ForgeRules.TierOf(req.Placed, content.Items, forge, req.Recipe.ForgeClass);
-        int cappedTier = ForgeRules.Capped(rawTier, craftTier);
+        int cappedTier = ForgeRules.Capped(rawTier, effectiveCraftCap);
         IReadOnlyList<ItemDefinition> candidates = ForgeRules.Candidates(req.Recipe.ForgeClass, cappedTier, content.Items, gearLines, forge);
-        ItemDefinition? picked = (!string.IsNullOrEmpty(req.PreferredOutputId)
-            ? candidates.FirstOrDefault(c => c.Id == req.PreferredOutputId)
+        ItemDefinition? picked = (prefItem != null
+            ? candidates.FirstOrDefault(c => c.Id == prefItem.Id)
             : null) ?? candidates.FirstOrDefault();
 
         int resolvedTier = picked?.Tier ?? cappedTier;

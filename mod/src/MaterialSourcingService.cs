@@ -997,14 +997,15 @@ public static class MaterialSourcingService
                                 {
                                     GatherAccessKind.Open => 0,
                                     GatherAccessKind.Worker => 1,
-                                    GatherAccessKind.Member => 2,
+                                    GatherAccessKind.Member => access.ContributionCost == 0 ? 0 : 2,
                                     GatherAccessKind.Poach => 3,
                                     _ => 3
                                 };
                                 bool restricted = access.Kind == GatherAccessKind.Poach;
                                 string accNote = access.Kind switch
                                 {
-                                    GatherAccessKind.Member => UiTextHelper.L("宗门(20贡献/日)", "Sect (20 contrib/d)"),
+                                    GatherAccessKind.Member when access.ContributionCost == 0 => UiTextHelper.L("家族(免费)", "Clan (Free)"),
+                                    GatherAccessKind.Member => UiTextHelper.L($"宗门({access.ContributionCost}贡献/日)", $"Sect ({access.ContributionCost} contrib/d)"),
                                     GatherAccessKind.Worker => UiTextHelper.L("工坊/弟子", "Worker"),
                                     GatherAccessKind.Poach => UiTextHelper.L("禁地(潜入风险)", "Restricted"),
                                     _ => UiTextHelper.L("公开", "Open")

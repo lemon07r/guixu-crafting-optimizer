@@ -46,8 +46,6 @@ internal static class CraftingUiPatches
         PatchUtil.SafeFieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>("_inputs");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>? RoomForgeInputsRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>("_forgeInputs");
-    private static readonly AccessTools.FieldRef<BuildingRoomScene, string>? RoomPatternRef =
-        PatchUtil.SafeFieldRef<BuildingRoomScene, string>("_pattern");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, bool>? RoomTrayRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, bool>("_tray");
 
