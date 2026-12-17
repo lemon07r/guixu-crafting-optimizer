@@ -815,6 +815,24 @@ internal static class Program
         {
             Console.Error.WriteLine($"  PROBLEM [{p.Code}] {p.File}: {p.Message}");
         }
+
+        var optAsm = alc.Assemblies.FirstOrDefault(a => a.GetName().Name == "crafting.optimizer");
+        var uiPatchesType = optAsm?.GetType("CraftingOptimizer.CraftingUiPatches");
+        Assert(uiPatchesType != null, "CraftingUiPatches type must be loaded in crafting.optimizer");
+        int checkedRefs = 0;
+        foreach (var f in uiPatchesType!.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public))
+        {
+            string fType = f.FieldType.FullName ?? "";
+            if (fType.StartsWith("HarmonyLib.AccessTools+FieldRef", StringComparison.Ordinal)
+                || f.FieldType == typeof(System.Reflection.MethodInfo)
+                || f.FieldType == typeof(System.Reflection.PropertyInfo))
+            {
+                object? val = f.GetValue(null);
+                Assert(val != null, $"CraftingUiPatches.{f.Name} must resolve to non-null on game v1.0.2");
+                checkedRefs++;
+            }
+        }
+        Console.WriteLine($"  PASS: Verified {checkedRefs} CraftingUiPatches reflection refs against v1.0.2.");
         return loaded.Problems.Count == 0 && loaded.Loaded.Count == 3 ? 0 : 1;
     }
 }

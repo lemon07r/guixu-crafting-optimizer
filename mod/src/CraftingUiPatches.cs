@@ -40,8 +40,8 @@ internal static class CraftingUiPatches
         PatchUtil.SafeFieldRef<BuildingRoomScene, bool>("_commissioned");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, string>? RoomForgePickRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, string>("_forgePick");
-    private static readonly AccessTools.FieldRef<BuildingRoomScene, HBoxContainer?>? RoomAlchemyFrugalBarRef =
-        PatchUtil.SafeFieldRef<BuildingRoomScene, HBoxContainer?>("_alchemyFrugalBar");
+    private static readonly AccessTools.FieldRef<BuildingRoomScene, Control?>? RoomAlchemyFrugalBarRef =
+        PatchUtil.SafeFieldRef<BuildingRoomScene, Control?>("_alchemyFrugalBar");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>? RoomAlchemyInputsRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>("_inputs");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>? RoomForgeInputsRef =
@@ -72,7 +72,28 @@ internal static class CraftingUiPatches
     private static readonly MethodInfo? RoomAlchemyTargetSlot = AccessTools.Method(typeof(BuildingRoomScene), "AlchemyTargetSlot", new[] { typeof(string), typeof(int) });
 
     private static readonly AccessTools.FieldRef<CraftingService, IContentCatalog>? CraftingContentRef =
-        PatchUtil.SafeFieldRef<CraftingService, IContentCatalog>("content");
+        ResolveCraftingContentRef();
+
+    private static AccessTools.FieldRef<CraftingService, IContentCatalog>? ResolveCraftingContentRef()
+    {
+        foreach (string candidate in new[] { "<content>P", "_content", "content" })
+        {
+            FieldInfo? f = AccessTools.Field(typeof(CraftingService), candidate);
+            if (f != null && typeof(IContentCatalog).IsAssignableFrom(f.FieldType))
+            {
+                return PatchUtil.SafeFieldRef<CraftingService, IContentCatalog>(f.Name);
+            }
+        }
+        FieldInfo? fallback = typeof(CraftingService)
+            .GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly)
+            .FirstOrDefault(f => typeof(IContentCatalog).IsAssignableFrom(f.FieldType));
+        if (fallback != null)
+        {
+            return PatchUtil.SafeFieldRef<CraftingService, IContentCatalog>(fallback.Name);
+        }
+        Console.WriteLine("GUIXU_CRAFTING_OPT_MISSING_FIELD: CraftingService.<content>P");
+        return null;
+    }
 
     [ThreadStatic]
     private static BuildingRoomScene? _activeRoom;
@@ -413,21 +434,50 @@ internal static class CraftingUiPatches
         _activeRoom = __instance;
         try
         {
-            HBoxContainer? bar = RoomAlchemyFrugalBarRef(__instance);
-            if (bar == null || !GodotObject.IsInstanceValid(bar)) return;
+            Control? frugalBar = RoomAlchemyFrugalBarRef(__instance);
+            if (frugalBar == null || !GodotObject.IsInstanceValid(frugalBar)) return;
 
-            UpdateFrugalTooltip(bar);
+            UpdateFrugalTooltip(frugalBar);
+
+            Control? trayHost = frugalBar.GetParent() as Control;
+            if (trayHost == null || !GodotObject.IsInstanceValid(trayHost)) return;
 
             ScreenContext ctx = RoomContextRef(__instance);
             WorldSnapshot? world = ctx.GetActiveWorld();
             CraftingRecipeDefinition? recipe = RoomRecipeRef(__instance);
             bool showForgeBar = world != null && recipe != null && recipe.IsForge;
 
+            HFlowContainer? optBar = trayHost.GetNodeOrNull<HFlowContainer>("CraftOptAlchemyBar");
+            if (optBar == null || !GodotObject.IsInstanceValid(optBar))
+            {
+                optBar = new HFlowContainer
+                {
+                    Name = "CraftOptAlchemyBar",
+                    Alignment = FlowContainer.AlignmentMode.Center,
+                    GrowVertical = Control.GrowDirection.Begin,
+                    MouseFilter = Control.MouseFilterEnum.Ignore
+                };
+                optBar.AddThemeConstantOverride("h_separation", 4);
+                optBar.AddThemeConstantOverride("v_separation", 4);
+                trayHost.AddChild(optBar);
+                optBar.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect, Control.LayoutPresetMode.Minsize);
+            }
+
+            float left = Math.Clamp(frugalBar.AnchorLeft - 0.074f, 0.05f, 0.45f);
+            float right = Math.Clamp(1f - left, 0.55f, 0.95f);
+            float bottom = Math.Max(0.08f, frugalBar.AnchorTop - 0.006f);
+            float top = Math.Max(0.04f, bottom - 0.036f);
+            optBar.AnchorLeft = left;
+            optBar.AnchorRight = right;
+            optBar.AnchorTop = top;
+            optBar.AnchorBottom = bottom;
+            optBar.Visible = showForgeBar;
+
             // Direct compact mode chips
             foreach (OptimizeMode m in new[] { OptimizeMode.Economy, OptimizeMode.Balanced, OptimizeMode.Quality, OptimizeMode.Profit })
             {
                 OptimizeMode capM = m;
-                Button mBtn = EnsureToolbarButton(bar, "CraftOptMode_" + m, () =>
+                Button mBtn = EnsureToolbarButton(optBar, "CraftOptMode_" + m, () =>
                 {
                     ActiveState.ModeOverride = capM;
                     ActiveState.LastPlan = null;
@@ -443,7 +493,7 @@ internal static class CraftingUiPatches
                 }
             }
 
-            Button tierBtn = EnsureToolbarButton(bar, "CraftOptTierBtn", () =>
+            Button tierBtn = EnsureToolbarButton(optBar, "CraftOptTierBtn", () =>
             {
                 if (!GodotObject.IsInstanceValid(__instance)) return;
                 WorldSnapshot? w = RoomContextRef(__instance).GetActiveWorld();
@@ -456,7 +506,7 @@ internal static class CraftingUiPatches
             });
             tierBtn.Visible = showForgeBar;
 
-            Button prevBtn = EnsureToolbarButton(bar, "CraftOptPreviewBtn", () =>
+            Button prevBtn = EnsureToolbarButton(optBar, "CraftOptPreviewBtn", () =>
             {
                 if (!GodotObject.IsInstanceValid(__instance)) return;
                 ScreenContext c = RoomContextRef(__instance);
@@ -469,7 +519,7 @@ internal static class CraftingUiPatches
             });
             prevBtn.Visible = showForgeBar;
 
-            Button planBtn = EnsureToolbarButton(bar, "CraftOptPlanBtn", () =>
+            Button planBtn = EnsureToolbarButton(optBar, "CraftOptPlanBtn", () =>
             {
                 if (!GodotObject.IsInstanceValid(__instance)) return;
                 ScreenContext c = RoomContextRef(__instance);
@@ -482,7 +532,7 @@ internal static class CraftingUiPatches
             });
             planBtn.Visible = showForgeBar;
 
-            Button srcBtn = EnsureToolbarButton(bar, "CraftOptSourceBtn", () =>
+            Button srcBtn = EnsureToolbarButton(optBar, "CraftOptSourceBtn", () =>
             {
                 if (!GodotObject.IsInstanceValid(__instance)) return;
                 ScreenContext c = RoomContextRef(__instance);
@@ -495,7 +545,7 @@ internal static class CraftingUiPatches
             });
             srcBtn.Visible = showForgeBar;
 
-            Button cfgBtn = EnsureToolbarButton(bar, "CraftOptCfgBtn", () =>
+            Button cfgBtn = EnsureToolbarButton(optBar, "CraftOptCfgBtn", () =>
             {
                 if (!GodotObject.IsInstanceValid(__instance)) return;
                 var bootstrap = __instance.GetTree().Root.GetChildren()
@@ -603,6 +653,18 @@ internal static class CraftingUiPatches
             int toolTier = RoomToolRef?.Invoke(__instance)?.Tier ?? 0;
             bool commissioned = RoomCommissionedRef?.Invoke(__instance) ?? false;
 
+            if (PatchUtil.FindByName<Control>(topMiddle, "CraftOptForgeFlow") != null) return;
+            var flow = new HFlowContainer
+            {
+                Name = "CraftOptForgeFlow",
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                Alignment = FlowContainer.AlignmentMode.Center,
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            };
+            flow.AddThemeConstantOverride("h_separation", 4);
+            flow.AddThemeConstantOverride("v_separation", 4);
+            topMiddle.AddChild(flow);
+
             // Direct mode selector chips
             foreach (OptimizeMode m in new[] { OptimizeMode.Economy, OptimizeMode.Balanced, OptimizeMode.Quality, OptimizeMode.Profit })
             {
@@ -615,7 +677,7 @@ internal static class CraftingUiPatches
                 }, EffectiveMode == m);
                 PatchUtil.SetTooltip(mBtn, UiTextHelper.ModeName(m),
                     UiTextHelper.L("切换优化策略（与「省料」正交叠加）", "Switch optimizer mode (orthogonal to Save Mats)"));
-                topMiddle.AddChild(mBtn);
+                flow.AddChild(mBtn);
             }
 
             var tierBtn = MakeSmallButton("CraftOptTierBtn",
@@ -627,7 +689,7 @@ internal static class CraftingUiPatches
                 }, ActiveState.TargetTierOverride > 0);
             PatchUtil.SetTooltip(tierBtn, UiTextHelper.L("目标品阶", "Target Grade"),
                 UiTextHelper.L("切换目标成品品阶（自动或一～五品）", "Cycle target output grade"));
-            topMiddle.AddChild(tierBtn);
+            flow.AddChild(tierBtn);
 
             ForgeModelDefinition forge = ctx.Content.CraftModel.ForgeOf(recipe.CraftDiscipline) ?? ctx.Content.CraftModel.ForgeRules;
             if (recipe.CraftDiscipline == "炼器")
@@ -642,7 +704,7 @@ internal static class CraftingUiPatches
                 }, !string.IsNullOrEmpty(ActiveState.TargetStatBias));
                 PatchUtil.SetTooltip(statBtn, UiTextHelper.L("定向副词条 (>50%)", "Target Line 2 Affix (>50%)"),
                     UiTextHelper.L("切换 >50% 必出副词条属性方向", "Cycle >50% guaranteed Line 2 stat bias"));
-                topMiddle.AddChild(statBtn);
+                flow.AddChild(statBtn);
 
                 string specLabel = string.IsNullOrEmpty(ActiveState.TargetSpecialtyItemId)
                     ? UiTextHelper.L("前缀:无", "Reg:None")
@@ -654,7 +716,7 @@ internal static class CraftingUiPatches
                 }, !string.IsNullOrEmpty(ActiveState.TargetSpecialtyItemId));
                 PatchUtil.SetTooltip(specBtn, UiTextHelper.L("定向地域前缀 (>50%)", "Target Regional Prefix (>50%)"),
                     UiTextHelper.L("切换背包已有地域特产材料（可在「筹算」中探索未拥有产区）", "Cycle owned regional specialty materials (explore all in Plan)"));
-                topMiddle.AddChild(specBtn);
+                flow.AddChild(specBtn);
             }
 
             if (ModConfig.Current.ShowPreviews)
@@ -671,7 +733,7 @@ internal static class CraftingUiPatches
                 }, plan.CanCraft && plan.VanillaBaseCost > plan.TotalBaseCost);
                 PatchUtil.SetTooltip(pillBtn, UiTextHelper.L("炼制筹算预测", "Crafting Optimizer Preview"),
                     CraftPreviewBuilder.BuildTooltip(plan, EffectiveMode, ctx.Content, forge, recipe, req, placedPlan));
-                topMiddle.AddChild(pillBtn);
+                flow.AddChild(pillBtn);
             }
 
             var planBtn = MakeSmallButton("CraftOptPlanBtn", UiTextHelper.L("筹算", "Plan"), () =>
@@ -680,7 +742,7 @@ internal static class CraftingUiPatches
             });
             PatchUtil.SetTooltip(planBtn, UiTextHelper.L("配方筹算规划", "Optimal Recipe Planner"),
                 UiTextHelper.L("跨库存推演最优配方、对比替代方案与缺料寻材", "Plan optimal recipes beyond current inventory"));
-            topMiddle.AddChild(planBtn);
+            flow.AddChild(planBtn);
 
             string srcLabel = ShoppingBasket.Count > 0
                 ? UiTextHelper.L($"寻材({ShoppingBasket.Count})", $"Source({ShoppingBasket.Count})")
@@ -691,7 +753,7 @@ internal static class CraftingUiPatches
             });
             PatchUtil.SetTooltip(srcBtn, UiTextHelper.L("寻材与采购清单", "Material Sourcing"),
                 UiTextHelper.L("查看坊市、传送/路程、采集点与采购清单", "View shops, travel/teleport, gather sites & shopping list"));
-            topMiddle.AddChild(srcBtn);
+            flow.AddChild(srcBtn);
         }
         catch (Exception ex)
         {
@@ -894,19 +956,22 @@ internal static class CraftingUiPatches
         if (!ModConfig.Current.Enabled || CodexContextRef == null) return;
         try
         {
+            if (PatchUtil.FindByName<Button>(__result, "CodexOptSourceBtn") != null) return;
             Button? watchBtn = PatchUtil.FindByName<Button>(__result, "CodexWatch");
             if (watchBtn == null || watchBtn.GetParent() is not Control parent) return;
-            if (PatchUtil.FindByName<Button>(parent, "CodexOptSourceBtn") != null) return;
 
             var srcBtn = new Button
             {
                 Name = "CodexOptSourceBtn",
                 Text = UiTextHelper.L("寻材", "Source"),
                 FocusMode = Control.FocusModeEnum.None,
-                CustomMinimumSize = new Vector2(96f, 44f)
+                CustomMinimumSize = new Vector2(96f, 48f),
+                SizeFlagsVertical = Control.SizeFlags.ShrinkBegin
             };
             UiType.Apply(srcBtn, UiType.Tier.Body);
             InkSkin.VenueButton(srcBtn);
+            PatchUtil.SetTooltip(srcBtn, UiTextHelper.L("寻材", "Material Sourcing"),
+                UiTextHelper.L("查看该物品坊市、采集点、来源与采购清单", "View shops, gather sites, sources & shopping list"));
             srcBtn.Pressed += () =>
             {
                 string? itemId = CodexCurrentProp?.GetValue(__instance) as string;
@@ -918,7 +983,31 @@ internal static class CraftingUiPatches
                 SourcingModal.Show(__instance, w, ctx.Content, sum, null,
                     s => MaterialSourcingService.BuildSingleItemSummary(w, ctx.Content, itemId, 0, s));
             };
-            parent.AddChild(srcBtn);
+
+            if (parent is BoxContainer box)
+            {
+                box.AddChild(srcBtn);
+            }
+            else if (parent is MarginContainer margin)
+            {
+                // MarginContainer stacks children on top of each other; wrap CodexWatch + Source in a VBoxContainer.
+                var stack = new VBoxContainer
+                {
+                    Name = "CodexOptActionBox",
+                    SizeFlagsVertical = Control.SizeFlags.ShrinkBegin
+                };
+                stack.AddThemeConstantOverride("separation", 12);
+                margin.RemoveChild(watchBtn);
+                stack.AddChild(watchBtn);
+                stack.AddChild(srcBtn);
+                margin.AddChild(stack);
+            }
+            else if (parent.GetParent() is BoxContainer grandBox)
+            {
+                int idx = parent.GetIndex();
+                grandBox.AddChild(srcBtn);
+                grandBox.MoveChild(srcBtn, idx + 1);
+            }
         }
         catch { }
     }
@@ -1087,7 +1176,7 @@ internal static class CraftingUiPatches
             ?? Array.Empty<(string, int)>();
     }
 
-    private static Button EnsureToolbarButton(HBoxContainer bar, string name, Action onPressed)
+    private static Button EnsureToolbarButton(Container bar, string name, Action onPressed)
     {
         Button? existing = bar.GetNodeOrNull<Button>(name);
         if (existing != null && GodotObject.IsInstanceValid(existing))

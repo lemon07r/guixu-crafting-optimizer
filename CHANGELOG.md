@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.1.2 (game 1.0.2)
+
+- **Compendium Watch/Follow Fix (`AfterCodexBuildPage`)**:
+  - Wrapped `CodexWatch` and `CodexOptSourceBtn` inside a `VBoxContainer` (`CodexOptActionBox`) when inside the vanilla `MarginContainer`, preventing `Source` from stacking on top of and blocking the vanilla `Watch / Follow` button (restoring item following and market/auction buy orders).
+- **v1.0.2 Reflection & Toolbar Layout Fixes (`CraftingUiPatches`)**:
+  - Fixed `CraftingService` primary-constructor field lookup (`<content>P`) so optimizer auto-fill interception activates reliably on v1.0.2.
+  - Fixed `BuildingRoomScene._alchemyFrugalBar` field type (`Control?`) and moved the Alchemy optimizer toolbar into a dedicated non-overlapping `HFlowContainer` (`CraftOptAlchemyBar`) above the tray bar, preventing overlap with the vanilla recipe press banner or `Clear`/`×` buttons.
+  - Wrapped Forge top-middle optimizer controls inside an `HFlowContainer` (`CraftOptForgeFlow`) to prevent horizontal overflow.
+
 ## v2.1.1 (game 1.0.2)
 
 - **Modal Overflow & Close Reliability Fix (`SourcingModal`, `PlannerModal`, `PreviewModal`, `OptimizerPanel`)**:
