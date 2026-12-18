@@ -136,7 +136,7 @@ internal static class PlannerModal
         WorldCharacter matPool = new CraftingService(content).MaterialPoolAt(world, world.PlayerPersonId, world.PlayerCharacter.LocationId);
         foreach (ItemStack s in matPool.Items)
         {
-            if (s.Quantity > 0) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
+            if (s.Quantity > 0 && ItemOperations.CountsById(s)) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
         }
 
         var biases = RecipePlannerService.ListExplorableBiases(content, recipe, ownedMap);

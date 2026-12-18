@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.1.5 (game 1.1.1)
+
+- **v1.1.1 Tier-Dependent Main-Material Gates**: `CraftOptimizer` now applies the game's `ForgeRules.PassesGate` (main minimum `forge.MainMinOf(classId, tier)` at the resolved input tier, plus wonder minimum) to every DP terminal, and the DP main-count key saturates at the largest per-tier minimum so state merging stays optimal. Supports v1.1.1's lowered minimums: T4/T5 `armor`/`helm`/`shield`/`circlet` = 1 (base 3), T5 `material_bag` = 2 (base 6), T5 `battle_mountain` array = 1 (base 3). Mixed-tier inputs are gated by the tier they resolve to (e.g. 1 T5 main + T5/T3 fillers averaging T4 is legal; the same stock resolving to T3 still needs 3 mains). Removed the redundant `minMain` solver parameters and duplicate post-DP gate check.
+- **Planner Stack Filtering**: `RecipePlannerService.Plan` owned counts, the Planner explorer's owned-material flags (`PlannerModal`) and `FilterRefineMaterials` now use `ItemOperations.CountsById`, so engraved/filled/evidence stacks are not treated as usable raw materials.
+- **Bench**: Added v1.1.1 gate coverage (armor T4/T3, mixed-tier armor, material bag T5/T4, mountain array T5/T4) and a Planner engraved-stack check; `--verify-loader` now returns non-zero when any `CraftingUiPatches` reflection ref fails to resolve.
+
 ## v2.1.4 (game 1.1.0)
 
 - **Free Clan Gather Open-Access Indexing**: Updated `MaterialSourcingService.BuildWorldAcquisitionIndex` so `GatherAccessKind.Member` nodes with `ContributionCost == 0` (v1.1.0 free player-clan fields) set `HasOpenGather = true` consistently with `DiscoverItemSources`.

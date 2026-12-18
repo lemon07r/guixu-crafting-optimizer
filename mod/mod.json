@@ -3,9 +3,9 @@
   "name": "炼制筹算 — 智能配料、配方规划与寻材助手",
   "nameEn": "Crafting Optimizer & Material Planner — Smart Fill, Recipe Planning, Previews & Sourcing",
   "author": "lemon07r",
-  "version": "2.1.4",
-  "description": "不修改任何配方、概率、消耗或价格规则，为炼丹、炼器、符箓、阵法、重炼、刻纹与洞府升级提供合法的配料优化、跨库存配方规划、结果预览、装备对比、珍材保护与大宗寻材采购助手。\n\n• 四档策略与混合品阶优化（与原版「省料」正交叠加）：省料（Economy）、均衡（Balanced）、极品（Quality）、收益（Profit）直接面板点选；市场感知估价精确区分目录价、补货/购买价、已持机会成本与稀缺余量；支持跨品阶混合降本（如 G4+G1 凑 G2）、多槽符箓/灵膳联合寻优与全图鉴合法性校验。\n• 跨库存配方筹算：切换「当前可得」（计入实际在售与可采存量）与「全图鉴推演」，规划多炉顺序分配，探索副词条与产区前缀，材料齐备一键填入。\n• 仿原生结果预览与对比：清晰区分必定属性/效果与随机概率分布，支持「已放材料」与「筹算方案」切换、四模式横向对比、装备战力差值与精确成色收益。\n• 大宗寻材与采购清单（F9 / 寻材）：新增「最多存货 / 批量」排序并重构 5 档排序语义；合并同郡共享货池、计入真实采集存量与日再生率、传送阵与陆行天数、售罄补货、妖兽/秘境/自制途径及 8 项 V1.0.1 来源；支持数量步进与跨界面购物车清单（扣除已有库存）。\n\nNon-cheating crafting QoL for Alchemy, Artificing, Talismans, Arrays, Gear Refining, Engraving, and Cave Upgrades (V1.1.0). Features market-aware Economy/Balanced/Quality/Profit optimization with mixed-grade & multi-slot joint solving, realistic Obtainable-Now & sequential multi-batch planning, rich placed-vs-proposed previews, Most Stock/Bulk sourcing with county pool deduplication & gather rates, interactive shopping basket, and F9 hovered-item quick lookup (F6 settings).\n\nGitHub: https://github.com/lemon07r/guixu-crafting-optimizer",
-  "gameVersion": "1.1.0",
+  "version": "2.1.5",
+  "description": "不修改任何配方、概率、消耗或价格规则，为炼丹、炼器、符箓、阵法、重炼、刻纹与洞府升级提供合法的配料优化、跨库存配方规划、结果预览、装备对比、珍材保护与大宗寻材采购助手。\n\n• 四档策略与混合品阶优化（与原版「省料」正交叠加）：省料（Economy）、均衡（Balanced）、极品（Quality）、收益（Profit）直接面板点选；市场感知估价精确区分目录价、补货/购买价、已持机会成本与稀缺余量；支持跨品阶混合降本（如 G4+G1 凑 G2）、多槽符箓/灵膳联合寻优与全图鉴合法性校验。\n• 跨库存配方筹算：切换「当前可得」（计入实际在售与可采存量）与「全图鉴推演」，规划多炉顺序分配，探索副词条与产区前缀，材料齐备一键填入。\n• 仿原生结果预览与对比：清晰区分必定属性/效果与随机概率分布，支持「已放材料」与「筹算方案」切换、四模式横向对比、装备战力差值与精确成色收益。\n• 大宗寻材与采购清单（F9 / 寻材）：新增「最多存货 / 批量」排序并重构 5 档排序语义；合并同郡共享货池、计入真实采集存量与日再生率、传送阵与陆行天数、售罄补货、妖兽/秘境/自制途径及 8 项 V1.0.1 来源；支持数量步进与跨界面购物车清单（扣除已有库存）。\n\nNon-cheating crafting QoL for Alchemy, Artificing, Talismans, Arrays, Gear Refining, Engraving, and Cave Upgrades (V1.1.1). Features market-aware Economy/Balanced/Quality/Profit optimization with mixed-grade & multi-slot joint solving, realistic Obtainable-Now & sequential multi-batch planning, rich placed-vs-proposed previews, Most Stock/Bulk sourcing with county pool deduplication & gather rates, interactive shopping basket, and F9 hovered-item quick lookup (F6 settings).\n\nGitHub: https://github.com/lemon07r/guixu-crafting-optimizer",
+  "gameVersion": "1.1.1",
   "dependencies": [],
   "workshopId": "3856119153"
 }

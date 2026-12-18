@@ -495,7 +495,7 @@ public static class CraftOptimizer
                 var pruned = PruneCandidates(effectiveCands, placedForFilling, targetStatBias: null, targetSpecialtyItemId: null, maxFill);
                 result = SolveBoundedTierDp(
                     pruned, placedForFilling, mandatory: new Dictionary<string, int>(StringComparer.Ordinal),
-                    minFill, maxFill, targetTier, minMain: 0, distinctBudget,
+                    minFill, maxFill, targetTier, distinctBudget,
                     req, forge, kind, fixedInputs, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo,
                     ownedMap, market, minScoreReq, enforceBiasMajority: false, out qualOk);
             }
@@ -627,7 +627,7 @@ public static class CraftOptimizer
             var pruned = PruneCandidates(effectiveCands, mand, targetStatBias: null, targetSpecialtyItemId: null, maxFill);
             var res = SolveBoundedTierDp(
                 pruned, placedForFilling, mand,
-                minFill, maxFill, targetTier, minMain: 0, distinctBudget,
+                minFill, maxFill, targetTier, distinctBudget,
                 req, forge, kind, fixedInputs, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo,
                 ownedMap, market, minScoreReq, enforceBiasMajority: false, out bool qOk);
             if (res == null) continue;
@@ -973,7 +973,7 @@ public static class CraftOptimizer
         {
             maxPieces = minPieces;
         }
-        int mainMin = forge.MainMinOf(classId);
+        int mainMin = forge.MainMinOf(classId, targetTier);
 
         // Build candidate mandatory wonder sets (if wonderMin > 0) so higher-tier or bias-matching wonders aren't ignored.
         var wonderSets = new List<Dictionary<string, int>>();
@@ -1055,13 +1055,14 @@ public static class CraftOptimizer
             var localWarnings = new List<string>();
 
             var res = SolveUnslottedWithTargets(
-                pruned, placedMap, mandatory, minPieces, maxPieces, targetTier, mainMin, req.MaxDistinctSlots,
+                pruned, placedMap, mandatory, minPieces, maxPieces, targetTier, req.MaxDistinctSlots,
                 req, forge, kind, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market,
                 minScoreReq, localWarnings, ref aOk, ref sOk, ref qOk);
 
             if (res == null) continue;
 
-            // Verify actual resolved tier satisfies wonder minimum tier!
+            // The DP already enforces ForgeRules.PassesGate (tier-dependent main + wonder gate at the raw tier);
+            // additionally require the wonder minimum at the capped/picked output tier.
             int actualTier = ActualResolvedTier(res, req, forge, effectiveCraftCap, out _);
             int reqWonderMin = forge.WonderMinOf(classId, actualTier);
             if (reqWonderMin > 0)
@@ -1138,7 +1139,6 @@ public static class CraftOptimizer
         int minPieces,
         int maxPieces,
         int targetTier,
-        int mainMin,
         int maxDistinctSlots,
         OptimizationRequest req,
         ForgeModelDefinition forge,
@@ -1162,7 +1162,7 @@ public static class CraftOptimizer
 
         if (!hasSpecialtyTarget && !hasBiasTarget)
         {
-            var plan = SolveBoundedTierDp(cands, placedMap, mandatory, minPieces, maxPieces, targetTier, mainMin,
+            var plan = SolveBoundedTierDp(cands, placedMap, mandatory, minPieces, maxPieces, targetTier,
                 maxDistinctSlots, req, forge, kind, null, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market,
                 minScoreReq, enforceBiasMajority: false, out bool qualOk);
             if (plan != null && !qualOk)
@@ -1205,7 +1205,7 @@ public static class CraftOptimizer
                 continue;
             }
 
-            var candidatePlan = SolveBoundedTierDp(cands, placedMap, forced, totalN, totalN, targetTier, mainMin,
+            var candidatePlan = SolveBoundedTierDp(cands, placedMap, forced, totalN, totalN, targetTier,
                 maxDistinctSlots, req, forge, kind, null, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market,
                 minScoreReq, enforceBiasMajority: hasBiasTarget, out bool qualOk);
             if (candidatePlan == null) continue;
@@ -1259,7 +1259,7 @@ public static class CraftOptimizer
         {
             bool dummyA = true, dummyS = true, dummyQ = true;
             var specOnly = SolveUnslottedWithTargets(
-                cands, placedMap, mandatory, minPieces, maxPieces, targetTier, mainMin, maxDistinctSlots,
+                cands, placedMap, mandatory, minPieces, maxPieces, targetTier, maxDistinctSlots,
                 req with { TargetStatBias = null }, forge, kind, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market,
                 minScoreReq, new List<string>(), ref dummyA, ref dummyS, ref dummyQ);
             if (specOnly != null)
@@ -1271,7 +1271,7 @@ public static class CraftOptimizer
 
             dummyA = true; dummyS = true; dummyQ = true;
             var biasOnly = SolveUnslottedWithTargets(
-                cands, placedMap, mandatory, minPieces, maxPieces, targetTier, mainMin, maxDistinctSlots,
+                cands, placedMap, mandatory, minPieces, maxPieces, targetTier, maxDistinctSlots,
                 req with { TargetSpecialtyItemId = null }, forge, kind, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market,
                 minScoreReq, new List<string>(), ref dummyA, ref dummyS, ref dummyQ);
             if (biasOnly != null)
@@ -1282,7 +1282,7 @@ public static class CraftOptimizer
             }
         }
 
-        var fallbackPlan = SolveBoundedTierDp(cands, placedMap, mandatory, minPieces, maxPieces, targetTier, mainMin,
+        var fallbackPlan = SolveBoundedTierDp(cands, placedMap, mandatory, minPieces, maxPieces, targetTier,
             maxDistinctSlots, req, forge, kind, null, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market,
             minScoreReq, enforceBiasMajority: false, out bool fbQualOk);
         if (!fbQualOk && minScoreReq > int.MinValue)
@@ -1299,7 +1299,6 @@ public static class CraftOptimizer
         int minPieces,
         int maxPieces,
         int targetTier,
-        int minMain,
         int maxDistinctSlots,
         OptimizationRequest req,
         ForgeModelDefinition forge,
@@ -1363,8 +1362,14 @@ public static class CraftOptimizer
         bool outputBearsQuality = outSample == null || ItemQualityRules.Bears(outSample, req.Content.CombatModel.Gear ?? GearLinesDefinition.Empty);
         bool usePareto = outputBearsQuality && (req.Mode != OptimizeMode.Economy || minScoreReq > int.MinValue);
 
+        // The DP key saturates main counts at the largest main minimum any resolved tier can require
+        // (game: forge.MainMinOf(class, tier) inside ForgeRules.PassesGate), so merged states are gate-equivalent.
+        int dpMainCap = forge.Gated
+            ? forge.MainMinTiersOf(req.Recipe.ForgeClass).Select(t => t.Pieces).Append(forge.MainMinOf(req.Recipe.ForgeClass)).Max()
+            : 0;
+
         var dp = new Dictionary<(int Pieces, int TierSum, int Main, int Bias), List<DpState>>();
-        var initKey = (basePieces, baseTierSum, Math.Min(minMain, baseMain), Math.Min(biasCap, baseBias));
+        var initKey = (basePieces, baseTierSum, Math.Min(dpMainCap, baseMain), Math.Min(biasCap, baseBias));
         dp[initKey] = new List<DpState>
         {
             new DpState(baseCost, baseScoreBonus, baseMain, baseCounts.Count, baseBias, baseDepletion, baseCounts)
@@ -1398,7 +1403,7 @@ public static class CraftOptimizer
                         if (np > maxPieces) break;
                         int nt = kv.Key.TierSum + c.Tier * add;
                         int rawMain = st.MainCount + (c.IsMain ? add : 0);
-                        int nm = Math.Min(minMain, rawMain);
+                        int nm = Math.Min(dpMainCap, rawMain);
                         int rawBias = st.BiasCount + (isTargetBias ? add : 0);
                         int nb = Math.Min(biasCap, rawBias);
                         double nc = st.Cost + c.EffectiveCost * add;
@@ -1514,11 +1519,13 @@ public static class CraftOptimizer
 
                 foreach (DpState st in kv.Value)
                 {
-                    if (st.MainCount < minMain) continue;
                     if (enforceBiasMajority && st.BiasCount * 2 <= p) continue;
 
                     var candidateList = st.Counts.Select(x => (x.Key, x.Value)).ToList();
                     var evalList = fixedPrefix == null ? candidateList : MergeLists(fixedPrefix, candidateList);
+
+                    // Game legality: tier-dependent main minimum + wonder minimum (no-op for ungated/slotted forges).
+                    if (!ForgeRules.PassesGate(forge, req.Recipe.ForgeClass, evalList, req.Content.Items, gearLines)) continue;
 
                     if (kind != null && kind.SlotList.Count > 0)
                     {
@@ -2053,7 +2060,7 @@ public static class CraftOptimizer
         IReadOnlyList<(string ItemId, int Quantity)> fallback)
     {
         var owned = owner.Items
-            .Where(s => s.Quantity > 0 && content.Items.Find(s.ItemId) is ItemDefinition d
+            .Where(s => s.Quantity > 0 && ItemOperations.CountsById(s) && content.Items.Find(s.ItemId) is ItemDefinition d
                 && ForgeRules.IsMaterial(d, content.CraftModel.ForgeRules) && !ItemTaxonomy.IsWonderMaterial(d)
                 && d.Tier == materialTier && d.CraftClass.Length > 0 && !ModConfig.Current.IsProtected(d.Id))
             .GroupBy(s => s.ItemId, StringComparer.Ordinal)

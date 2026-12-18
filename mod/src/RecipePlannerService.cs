@@ -85,7 +85,7 @@ public static class RecipePlannerService
         var ownedMap = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (ItemStack s in pool.Items)
         {
-            if (s.Quantity > 0) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
+            if (s.Quantity > 0 && ItemOperations.CountsById(s)) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
         }
 
         int theoreticalStockPerItem = Math.Max(20, forge.CapOf(recipe.ForgeClass) * batchCount);

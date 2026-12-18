@@ -83,6 +83,7 @@ internal static class Program
         VerifyExactBruteForceOracle(catalog, world, crafter);
         VerifyLatencyAndLateGameBenchmark(catalog, world, crafter);
         VerifySourcingAndHotkeyRegressions(catalog, world);
+        VerifyTierDependentMainGates(catalog, world, crafter);
 
         if (_failures > 0)
         {
@@ -865,6 +866,93 @@ internal static class Program
         Console.WriteLine("  PASS: Full gather stock, Closest local priority, Most Stock bulk, Hotkey chord parser, and v1.1.0 checks verified.");
     }
 
+    private static void VerifyTierDependentMainGates(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [17] v1.1.1 Tier-Dependent Main Gates (mainMinByClassTier / mainMinPiecesByTier) & Planner CountsById ===");
+        var gear = catalog.CombatModel.Gear ?? GearLinesDefinition.Empty;
+        var forge = catalog.CraftModel.ForgeOf("炼器")!;
+        var arrayForge = catalog.CraftModel.ForgeOf("阵法")!;
+
+        ItemDefinition Pick(ForgeModelDefinition f, IReadOnlyList<string> mains, int tier, bool main) =>
+            catalog.Items.All.First(i => i.Tier == tier && !ItemTaxonomy.IsWonderMaterial(i) && ForgeRules.IsMaterial(i, f)
+                && mains.Contains(i.CraftClass, StringComparer.Ordinal) == main);
+        // IgnoreProtection: high-tier picks are often rare (protected by default); gating is what is under test.
+        OptimizationPlan Run(CraftingRecipeDefinition recipe, int tier, params ItemStack[] stacks) =>
+            CraftOptimizer.Optimize(new OptimizationRequest(
+                world, crafter with { Possessions = stacks }, catalog, recipe, Array.Empty<(string, int)>(), 4, OptimizeMode.Economy,
+                TargetTier: tier, ToolTier: 5, CraftTier: 5, ComputeVanillaSavings: false, IgnoreProtection: true));
+        bool Legal(ForgeModelDefinition f, CraftingRecipeDefinition recipe, OptimizationPlan plan) =>
+            plan.CanCraft && ForgeRules.PassesGate(f, recipe.ForgeClass, plan.Inputs, catalog.Items, gear)
+            && ForgeRules.Pieces(plan.Inputs) >= f.BandOf(recipe.ForgeClass).Min;
+        int Mains(ForgeModelDefinition f, CraftingRecipeDefinition recipe, OptimizationPlan plan) =>
+            ForgeRules.MainPieces(plan.Inputs, catalog.Items, f.MainClassesOf(recipe.ForgeClass, gear));
+        string Why(OptimizationPlan plan) =>
+            $" [canCraft={plan.CanCraft}, tier={plan.RawTier}->{plan.ResolvedTier}, inputs={string.Join(",", plan.Inputs.Select(x => $"{x.ItemId}x{x.Quantity}"))}, missing={string.Join("; ", plan.Missing.Select(m => $"{m.Role}:{m.ShortQty} {m.Reason}"))}, warn={plan.TargetWarning}]";
+
+        // Content expectations (craft_model.json v1.1.1)
+        Assert(forge.MainMinOf("armor", 3) == 3 && forge.MainMinOf("armor", 4) == 1 && forge.MainMinOf("armor", 5) == 1,
+            "armor main minimum must be 3/1/1 at T3/T4/T5");
+        Assert(forge.MainMinOf("material_bag", 4) == 6 && forge.MainMinOf("material_bag", 5) == 2,
+            "material_bag main minimum must be 6 at T4 and 2 at T5");
+        Assert(arrayForge.MainMinOf("battle_mountain", 4) == 3 && arrayForge.MainMinOf("battle_mountain", 5) == 1,
+            "battle_mountain main minimum must be 3 at T4 and 1 at T5");
+
+        // Armor: single-tier T4 (1 main OK) vs T3 (needs 3)
+        var armor = catalog.CraftingRecipes.All.First(r => r.ForgeClass == "armor");
+        var armorMains = forge.MainClassesOf("armor", gear);
+        var t5Main = Pick(forge, armorMains, 5, true);
+        var t4Main = Pick(forge, armorMains, 4, true);
+        var t3Main = Pick(forge, armorMains, 3, true);
+        var t5Fill = Pick(forge, armorMains, 5, false);
+        var t4Fill = Pick(forge, armorMains, 4, false);
+        var t3Fill = Pick(forge, armorMains, 3, false);
+
+        var a4 = Run(armor, 4, new ItemStack(t4Main.Id, 1), new ItemStack(t4Fill.Id, 12));
+        Assert(Legal(forge, armor, a4) && Mains(forge, armor, a4) == 1, "T4 armor must craft legally with exactly 1 T4 main piece" + Why(a4));
+        var a3 = Run(armor, 3, new ItemStack(t3Main.Id, 1), new ItemStack(t3Fill.Id, 12));
+        Assert(!a3.CanCraft && a3.Missing.Any(m => m.Role == ForgeNeed.MainRole), "T3 armor with 1 main must fail with a main-material shortfall (needs 3)" + Why(a3));
+
+        // Armor mixed tiers: 1 T5 main + T5/T3 fillers averaging to T4 is legal (gate uses resolved T4 => 1 main)
+        var mixedStacks = new[] { new ItemStack(t5Main.Id, 1), new ItemStack(t5Fill.Id, 12), new ItemStack(t3Fill.Id, 12) };
+        var aMix4 = Run(armor, 4, mixedStacks);
+        Assert(Legal(forge, armor, aMix4) && ForgeRules.TierOf(aMix4.Inputs, catalog.Items, forge, "armor") == 4
+            && aMix4.Inputs.Any(x => catalog.Items.Find(x.ItemId)?.Tier == 3) && aMix4.Inputs.Any(x => catalog.Items.Find(x.ItemId)?.Tier == 5),
+            "Mixed T5+T3 armor averaging T4 must craft legally with 1 main" + Why(aMix4));
+        // Same stock forced down to T3 must fail: T3 still needs 3 mains even though the main piece is T5
+        var aMix3 = Run(armor, 3, mixedStacks);
+        Assert(!aMix3.CanCraft, "Mixed-tier armor resolving to T3 with only 1 main must fail (T3 needs 3)" + Why(aMix3));
+
+        // Material bag: T5 needs 2 mains (base 6)
+        var bag = catalog.CraftingRecipes.All.First(r => r.ForgeClass == "material_bag");
+        var bagMains = forge.MainClassesOf("material_bag", gear);
+        var bag5 = Run(bag, 5, new ItemStack(Pick(forge, bagMains, 5, true).Id, 2), new ItemStack(Pick(forge, bagMains, 5, false).Id, 24));
+        Assert(Legal(forge, bag, bag5) && Mains(forge, bag, bag5) == 2, "T5 material bag must craft legally with exactly 2 main pieces" + Why(bag5));
+        var bag4 = Run(bag, 4, new ItemStack(Pick(forge, bagMains, 4, true).Id, 2), new ItemStack(Pick(forge, bagMains, 4, false).Id, 24));
+        Assert(!bag4.CanCraft, "T4 material bag with 2 mains must fail (still requires 6)" + Why(bag4));
+
+        // Mountain array: T5 needs 1 main (base 3)
+        var mountain = catalog.CraftingRecipes.All.First(r => r.ForgeClass == "battle_mountain");
+        var mountainMains = arrayForge.MainClassesOf("battle_mountain", gear);
+        var m5 = Run(mountain, 5, new ItemStack(Pick(arrayForge, mountainMains, 5, true).Id, 1), new ItemStack(Pick(arrayForge, mountainMains, 5, false).Id, 12));
+        Assert(Legal(arrayForge, mountain, m5) && Mains(arrayForge, mountain, m5) == 1, "T5 battle_mountain must craft legally with exactly 1 main piece" + Why(m5));
+        var m4 = Run(mountain, 4, new ItemStack(Pick(arrayForge, mountainMains, 4, true).Id, 1), new ItemStack(Pick(arrayForge, mountainMains, 4, false).Id, 12));
+        Assert(!m4.CanCraft, "T4 battle_mountain with 1 main must fail (still requires 3)" + Why(m4));
+
+        // Planner: engraved stacks must not count as owned usable stock (ItemOperations.CountsById)
+        WorldSnapshot WithStacks(params ItemStack[] stacks) => world with
+        {
+            Characters = world.Characters.Select(c => c.PersonId == world.PlayerPersonId ? crafter with { Possessions = stacks } : c).ToArray()
+        };
+        int OwnedUsable(PlannerResult res, string id) =>
+            res.Entries.SelectMany(e => e.Ingredients).Where(i => i.ItemId == id).Select(i => i.OwnedUsable).DefaultIfEmpty(0).Max();
+        var plainPlan = RecipePlannerService.Plan(WithStacks(new ItemStack(t4Main.Id, 1), new ItemStack(t4Fill.Id, 12)), catalog, armor, 4, targetTier: 4, toolTier: 5);
+        var engPlan = RecipePlannerService.Plan(WithStacks(new ItemStack(t4Main.Id, 1), new ItemStack(t4Fill.Id, 12, EngravedPatternId: "engraving.test")), catalog, armor, 4, targetTier: 4, toolTier: 5);
+        Assert(OwnedUsable(plainPlan, t4Fill.Id) > 0, "Planner control: plain owned filler must be reported as owned usable");
+        Assert(OwnedUsable(engPlan, t4Fill.Id) == 0, "Planner must exclude engraved stacks from owned usable counts");
+
+        Console.WriteLine($"  PASS: armor T4/T3, mixed T5+T3=>T4 ({ForgeRules.Pieces(aMix4.Inputs)}p), material bag T5=2/T4=6, mountain T5=1/T4=3, planner CountsById.");
+    }
+
     private static int VerifyAllThreeModsLoader()
     {
         string gameDir = Environment.GetEnvironmentVariable("GUIXU_GAME_DIR")
@@ -897,8 +985,12 @@ internal static class Program
         var optAsm = alc.Assemblies.FirstOrDefault(a => a.GetName().Name == "crafting.optimizer");
         var uiPatchesType = optAsm?.GetType("CraftingOptimizer.CraftingUiPatches");
         Assert(uiPatchesType != null, "CraftingUiPatches type must be loaded in crafting.optimizer");
+        if (uiPatchesType == null)
+        {
+            return 1;
+        }
         int checkedRefs = 0;
-        foreach (var f in uiPatchesType!.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public))
+        foreach (var f in uiPatchesType.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public))
         {
             string fType = f.FieldType.FullName ?? "";
             if (fType.StartsWith("HarmonyLib.AccessTools+FieldRef", StringComparison.Ordinal)
@@ -906,11 +998,19 @@ internal static class Program
                 || f.FieldType == typeof(System.Reflection.PropertyInfo))
             {
                 object? val = f.GetValue(null);
-                Assert(val != null, $"CraftingUiPatches.{f.Name} must resolve to non-null on game v1.1.0");
+                Assert(val != null, $"CraftingUiPatches.{f.Name} must resolve to non-null on game v1.1.1");
                 checkedRefs++;
             }
         }
-        Console.WriteLine($"  PASS: Verified {checkedRefs} CraftingUiPatches reflection refs against v1.1.0.");
-        return loaded.Problems.Count == 0 && loaded.Loaded.Count == 3 ? 0 : 1;
+        bool ok = _failures == 0 && loaded.Problems.Count == 0 && loaded.Loaded.Count == 3;
+        if (ok)
+        {
+            Console.WriteLine($"  PASS: Verified {checkedRefs} CraftingUiPatches reflection refs against v1.1.1.");
+        }
+        else
+        {
+            Console.Error.WriteLine($"FAILED: loader verification ({_failures} assertion(s), {loaded.Problems.Count} problem(s), loaded {loaded.Loaded.Count}/3; {checkedRefs} refs checked).");
+        }
+        return ok ? 0 : 1;
     }
 }
