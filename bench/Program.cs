@@ -392,7 +392,29 @@ internal static class Program
         Assert(totalShopQty <= 2, $"Single MissingRequirement(ShortQty=2) with {shopItems.Count} alts must buy <=2 total, got {totalShopQty}");
         ModConfig.Current.RevealUndiscoveredSources = false;
 
-        Console.WriteLine("  PASS: All 5 regression checks passed.");
+        // 6. CountsById: engraved/filled stacks must not be counted as available crafting stock
+        WorldCharacter engInv = crafter with { Possessions = new[] { new ItemStack(t1Mains[0].Id, 12, EngravedPatternId: "engraving.test") } };
+        var engPlan = CraftOptimizer.Optimize(new OptimizationRequest(
+            world, engInv, catalog, gearRecipe, Array.Empty<(string, int)>(), 6, OptimizeMode.Economy, TargetTier: 1, ComputeVanillaSavings: false));
+        Assert(!engPlan.CanCraft, "Engraved stacks must be excluded by CountsById");
+
+        // 7. CraftPreviewBuilder.EvaluatePlaced must report ForgeUnits for Batch recipes
+        var batchRecipe = catalog.CraftingRecipes.All.AsEnumerable().FirstOrDefault(r => r.IsForge && catalog.CraftModel.ForgeOf(r.CraftDiscipline)?.KindOf(r.ForgeClass)?.Batch == true);
+        if (batchRecipe != null)
+        {
+            var bForge = catalog.CraftModel.ForgeOf(batchRecipe.CraftDiscipline)!;
+            var bInv = crafter with { Possessions = Array.Empty<ItemStack>() };
+            foreach (var mat in catalog.Items.All.AsEnumerable().Where(i => ForgeRules.IsMaterial(i, bForge) && !ItemTaxonomy.IsWonderMaterial(i)))
+                bInv = ItemOperations.Grant(bInv, mat.Id, 20);
+            var bOpt = CraftOptimizer.Optimize(new OptimizationRequest(
+                world, bInv, catalog, batchRecipe, Array.Empty<(string, int)>(), 6, OptimizeMode.Economy, ComputeVanillaSavings: false));
+            Assert(bOpt.CanCraft && bOpt.Units > 0, $"Batch Optimize failed: {bOpt.CanCraft} units={bOpt.Units}");
+            var bEval = CraftPreviewBuilder.EvaluatePlaced(new OptimizationRequest(
+                world, bInv, catalog, batchRecipe, bOpt.Inputs, 6, OptimizeMode.Economy, ComputeVanillaSavings: false));
+            Assert(bEval.Units == bOpt.Units, $"Batch EvaluatePlaced units={bEval.Units}, expected={bOpt.Units}");
+        }
+
+        Console.WriteLine("  PASS: All 7 regression checks passed.");
     }
 
     private static void VerifyQualityTargetsAndModes(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)

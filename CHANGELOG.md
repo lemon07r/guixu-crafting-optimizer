@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.1.4 (game 1.1.0)
+
+- **Free Clan Gather Open-Access Indexing**: Updated `MaterialSourcingService.BuildWorldAcquisitionIndex` so `GatherAccessKind.Member` nodes with `ContributionCost == 0` (v1.1.0 free player-clan fields) set `HasOpenGather = true` consistently with `DiscoverItemSources`.
+- **Batch Preview Units & Stack Filtering**: Aligned `CraftPreviewBuilder.EvaluatePlaced` `Units` calculation with `CraftOptimizer.EvaluatePlan` (`Math.Max(ForgeUnits, FurnaceYield)`) and `recipeCap == 0` handling; filtered `Owner.Items` with `ItemOperations.CountsById` in `CraftOptimizer` (`Optimize` & `ComputeMaxBatches`) and `CraftPreviewBuilder` to exclude engraved/filled stacks.
+
 ## v2.1.3 (game 1.1.0)
 
 - **v1.1.0 Compatibility & Clan Gather Access**:

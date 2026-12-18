@@ -83,7 +83,7 @@ public static class CraftPreviewBuilder
         var ownedMap = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (ItemStack s in req.Owner.Items)
         {
-            if (s.Quantity > 0) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
+            if (s.Quantity > 0 && ItemOperations.CountsById(s)) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
         }
 
         var missing = new List<MissingRequirement>();
@@ -167,7 +167,11 @@ public static class CraftPreviewBuilder
         if (!req.Commissioned && RecipeBooks.IsPlayer(req.Owner))
         {
             int recipeCap = new CraftingService(content).RecipeCapOf(req.Owner, req.Recipe, prefItem);
-            if (recipeCap > 0 && recipeCap < effectiveCraftCap)
+            if (recipeCap == 0)
+            {
+                effectiveCraftCap = 0;
+            }
+            else if (recipeCap > 0 && recipeCap < effectiveCraftCap)
             {
                 effectiveCraftCap = recipeCap;
             }
@@ -193,7 +197,8 @@ public static class CraftPreviewBuilder
         }
 
         int piecesCount = ForgeRules.Pieces(req.Placed);
-        int units = ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, craftTier, piecesCount, content.Items, gearLines);
+        int units = Math.Max(CraftOptimizer.ForgeUnits(kind, req.Placed, content.Items),
+            ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, craftTier, piecesCount, content.Items, gearLines));
         int potency = forge.PotencyOf(req.Recipe.ForgeClass, piecesCount);
         bool isGear = picked != null && gearLines.ClassOf(picked) != null;
         string? secondLine = isGear ? ForgeRules.SecondLine(req.Placed, content.Items, forge) : null;

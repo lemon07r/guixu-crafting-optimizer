@@ -203,7 +203,7 @@ public static class CraftOptimizer
         var ownedMap = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (ItemStack s in req.Owner.Items)
         {
-            if (s.Quantity > 0)
+            if (s.Quantity > 0 && ItemOperations.CountsById(s))
             {
                 ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
             }
@@ -322,7 +322,7 @@ public static class CraftOptimizer
         var ownedMap = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (ItemStack s in req.Owner.Items)
         {
-            if (s.Quantity > 0) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
+            if (s.Quantity > 0 && ItemOperations.CountsById(s)) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
         }
 
         int craftTier = req.CraftTier > 0 ? req.CraftTier : req.Owner.TierOf(req.Recipe.CraftDiscipline);
@@ -361,7 +361,7 @@ public static class CraftOptimizer
         return (maxBatches, maxBatches * Math.Max(1, unitsPerBatch));
     }
 
-    private static int ForgeUnits(ForgeKindDefinition? kind, IReadOnlyList<(string ItemId, int Quantity)> placed, ItemCatalogDefinition items)
+    public static int ForgeUnits(ForgeKindDefinition? kind, IReadOnlyList<(string ItemId, int Quantity)> placed, ItemCatalogDefinition items)
     {
         if (kind != null && kind.Batch && placed.Count > 0)
         {

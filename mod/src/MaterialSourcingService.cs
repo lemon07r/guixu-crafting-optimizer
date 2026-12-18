@@ -670,7 +670,8 @@ public static class MaterialSourcingService
                         }
 
                         int stock = GatherRules.Available(slot, world.GatherStocks, band);
-                        bool isOpen = access.Kind is GatherAccessKind.Open or GatherAccessKind.Worker;
+                        bool isOpen = access.Kind is GatherAccessKind.Open or GatherAccessKind.Worker
+                            || (access.Kind == GatherAccessKind.Member && access.ContributionCost == 0);
                         var prev = gatherByItem.GetValueOrDefault(yId);
                         gatherByItem[yId] = (
                             prev.Stock + stock,
