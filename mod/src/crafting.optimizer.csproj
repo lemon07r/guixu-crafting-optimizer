@@ -10,9 +10,9 @@
     <DebugType>none</DebugType>
     <Deterministic>true</Deterministic>
     <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/GuixuMortalRealm</GameDir>
-    <GameBin Condition="'$(GameBin)' == '' and Exists('$(GameDir)/data_Xgame_linuxbsd_x86_64/Xgame.dll')">$(GameDir)/data_Xgame_linuxbsd_x86_64/</GameBin>
     <GameBin Condition="'$(GameBin)' == '' and Exists('$(GameDir)/data_Xgame_windows_x86_64/Xgame.dll')">$(GameDir)/data_Xgame_windows_x86_64/</GameBin>
-    <GameBin Condition="'$(GameBin)' == ''">$(MSBuildThisFileDirectory)../../../data_Xgame_linuxbsd_x86_64/</GameBin>
+    <GameBin Condition="'$(GameBin)' == '' and Exists('$(GameDir)/data_Xgame_linuxbsd_x86_64/Xgame.dll')">$(GameDir)/data_Xgame_linuxbsd_x86_64/</GameBin>
+    <GameBin Condition="'$(GameBin)' == ''">$(MSBuildThisFileDirectory)../../../data_Xgame_windows_x86_64/</GameBin>
   </PropertyGroup>
 
   <ItemGroup>

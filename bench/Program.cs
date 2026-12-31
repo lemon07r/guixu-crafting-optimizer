@@ -29,7 +29,7 @@ internal static class Program
 
         if (args.Contains("--verify-loader", StringComparer.Ordinal))
         {
-            return VerifyAllThreeModsLoader();
+            return VerifyLoader(args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray());
         }
 
         string gameDir = Environment.GetEnvironmentVariable("GUIXU_GAME_DIR")
@@ -953,34 +953,16 @@ internal static class Program
         Console.WriteLine($"  PASS: armor T4/T3, mixed T5+T3=>T4 ({ForgeRules.Pieces(aMix4.Inputs)}p), material bag T5=2/T4=6, mountain T5=1/T4=3, planner CountsById.");
     }
 
-    private static int VerifyAllThreeModsLoader()
+    private static int VerifyLoader(string[] modDirs)
     {
         string gameDir = Environment.GetEnvironmentVariable("GUIXU_GAME_DIR")
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 ".local/share/Steam/steamapps/common/GuixuMortalRealm");
-        string linuxBin = Path.Combine(gameDir, "data_Xgame_linuxbsd_x86_64");
-        string winBin = Path.Combine(gameDir, "data_Xgame_windows_x86_64");
-        string gameBin = File.Exists(Path.Combine(linuxBin, "Xgame.dll")) ? linuxBin : winBin;
-
-        string baseDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
-        var mods = new List<InstalledMod>();
-        foreach (string modFolder in new[] { "better-auto/mod", "clear-choices/mod", "crafting-optimizer/mod" })
+        if (modDirs.Length == 0)
         {
-            string dir = Path.GetFullPath(Path.Combine(baseDir, modFolder));
-            string jsonPath = Path.Combine(dir, "mod.json");
-            var m = System.Text.Json.JsonSerializer.Deserialize<ModManifest>(
-                File.ReadAllText(jsonPath),
-                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
-            mods.Add(new InstalledMod(m, dir));
+            modDirs = new[] { Path.Combine(AppContext.BaseDirectory, "../../../../mod") };
         }
-
-        var alc = new AssemblyLoadContext("AllModsVerify", isCollectible: true);
-        var loaded = ModCode.Load(mods, alc, gameFolder: gameBin);
-        Console.WriteLine($"ModCode.Load OK: loaded=[{string.Join(", ", loaded.Loaded)}], problems={loaded.Problems.Count}");
-        foreach (var p in loaded.Problems)
-        {
-            Console.Error.WriteLine($"  PROBLEM [{p.Code}] {p.File}: {p.Message}");
-        }
+        bool loaderOk = GuixuBench.LoaderCheck.Run(modDirs, gameDir, out AssemblyLoadContext alc);
 
         var optAsm = alc.Assemblies.FirstOrDefault(a => a.GetName().Name == "crafting.optimizer");
         var uiPatchesType = optAsm?.GetType("CraftingOptimizer.CraftingUiPatches");
@@ -998,19 +980,12 @@ internal static class Program
                 || f.FieldType == typeof(System.Reflection.PropertyInfo))
             {
                 object? val = f.GetValue(null);
-                Assert(val != null, $"CraftingUiPatches.{f.Name} must resolve to non-null on game v1.1.1");
+                Assert(val != null, $"CraftingUiPatches.{f.Name} must resolve to non-null");
                 checkedRefs++;
             }
         }
-        bool ok = _failures == 0 && loaded.Problems.Count == 0 && loaded.Loaded.Count == 3;
-        if (ok)
-        {
-            Console.WriteLine($"  PASS: Verified {checkedRefs} CraftingUiPatches reflection refs against v1.1.1.");
-        }
-        else
-        {
-            Console.Error.WriteLine($"FAILED: loader verification ({_failures} assertion(s), {loaded.Problems.Count} problem(s), loaded {loaded.Loaded.Count}/3; {checkedRefs} refs checked).");
-        }
-        return ok ? 0 : 1;
+        Assert(checkedRefs > 0, "No CraftingUiPatches reflection refs were checked");
+        Console.WriteLine($"CraftingUiPatches: {checkedRefs} reflection refs checked, {_failures} failure(s).");
+        return loaderOk && _failures == 0 ? 0 : 1;
     }
 }

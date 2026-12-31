@@ -79,9 +79,23 @@ public sealed class ModConfig
         catch (Exception ex)
         {
             Console.WriteLine("GUIXU_CRAFTING_OPT_CONFIG_LOAD_ERR: " + ex.Message);
+            KeepUnreadable();
         }
         Current = new ModConfig();
         return Current;
+    }
+
+    // The next save replaces config.json, so keep the unreadable file for the player to repair.
+    private static void KeepUnreadable()
+    {
+        try
+        {
+            File.Copy(ConfigPath!, ConfigPath + ".bad", overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("GUIXU_CRAFTING_OPT_CONFIG_BACKUP_ERR: " + ex.Message);
+        }
     }
 
     public static string NormalizeSortMode(string? mode) => mode?.Trim().ToLowerInvariant() switch
