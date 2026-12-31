@@ -67,6 +67,15 @@ internal static class Program
                 new Dictionary<string, int>(StringComparer.Ordinal))
         };
 
+        int oracleArg = Array.IndexOf(args, "--oracle");
+        if (oracleArg >= 0)
+        {
+            int cases = oracleArg + 1 < args.Length ? int.Parse(args[oracleArg + 1]) : 300;
+            int seed = oracleArg + 2 < args.Length ? int.Parse(args[oracleArg + 2]) : 1;
+            var (_, illegal, missed, suboptimal) = SolverOracle.Run(catalog, world, crafter, seed, cases, Console.WriteLine);
+            return illegal + missed + suboptimal == 0 ? 0 : 1;
+        }
+
         VerifyMixedGradeAlchemy(catalog, world, crafter);
         VerifyTalismanPotencyAndSaturation(catalog, world, crafter);
         VerifyUnslottedArtificingModes(catalog, world, crafter);
@@ -81,6 +90,8 @@ internal static class Program
         VerifyEnhancedSourcingAndBasket(catalog, world);
         VerifyFullCatalogLegalitySweep(catalog, world, crafter);
         VerifyExactBruteForceOracle(catalog, world, crafter);
+        VerifySolverAgainstGameRules(catalog, world, crafter);
+        VerifyToolReachAndPieceLimits(catalog, world, crafter);
         VerifyLatencyAndLateGameBenchmark(catalog, world, crafter);
         VerifySourcingAndHotkeyRegressions(catalog, world);
         VerifyTierDependentMainGates(catalog, world, crafter);
@@ -700,6 +711,45 @@ internal static class Program
         Console.WriteLine($"  PASS: Brute-force oracle matched (G1+G4 T2 cost={planA.TotalEffectiveCost:F1}), Multi-slot T2 Talisman=T{planB.ResolvedTier}.");
     }
 
+    private static void VerifySolverAgainstGameRules(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [14b] Exhaustive Oracle: every tray the game accepts, random small inventories ===");
+        var (ran, illegal, missed, suboptimal) = SolverOracle.Run(catalog, world, crafter, seed: 1, cases: 1500, Console.WriteLine);
+        Assert(illegal == 0, $"{illegal} plan(s) the game would refuse");
+        Assert(missed == 0, $"{missed} craftable case(s) not found");
+        Assert(suboptimal * 1000 <= ran * 2, $"{suboptimal} of {ran} plans beaten by exhaustive search");
+    }
+
+    private static void VerifyToolReachAndPieceLimits(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [14c] Tool Reach & Hand-Placed Piece Limits ===");
+        CraftingRecipeDefinition sword = catalog.CraftingRecipes.All.First(r => r.ForgeClass == "sword");
+        var stacks = catalog.Items.All.Where(d => d.CanDiscard && d.CraftClass.Length > 0 && d.Tier is >= 1 and <= 5 && d.Rarity != "wonder")
+            .Select(d => new ItemStack(d.Id, 20)).ToList();
+        var req = new OptimizationRequest(world, crafter with { Possessions = stacks }, catalog, sword, Array.Empty<(string, int)>(), 6,
+            OptimizeMode.Economy, TargetTier: 5, ToolTier: 1, CraftTier: 5, ComputeVanillaSavings: false, IgnoreProtection: true);
+        var svc = new CraftingService(catalog);
+        CraftingRecipeDefinition bound = catalog.CraftingRecipes.All.First(r => r.IsForge && svc.RecipeCapOf(req.Owner, r) < 5);
+        int bookCap = svc.RecipeCapOf(req.Owner, bound);
+        OptimizationPlan byBook = CraftOptimizer.Optimize(req with { Recipe = bound, ToolTier = 5 });
+        Assert(byBook.TargetWarning.Length > 0, $"{bound.Id}: a recipe book limit (cap {bookCap}) must be reported");
+        OptimizationPlan weakTool = CraftOptimizer.Optimize(req with { Owner = req.Owner with { PersonId = "npc.bench" } });
+        Assert(weakTool.CanCraft && weakTool.ResolvedTier == 2 && weakTool.TargetWarning.Length > 0, $"Tier 1 tool must stop at Tier 2 with a warning, got T{weakTool.ResolvedTier}");
+        Assert(CraftOptimizer.Optimize(req with { Commissioned = true }).ResolvedTier == 5, "Commissions ignore the player's tool");
+
+        PlannerResult planned = RecipePlannerService.Plan(world, catalog, sword, 6, targetTier: 5, scope: PlannerScope.TheoreticalAll, toolTier: 1);
+        Assert(planned.Entries.Count > 0 && planned.Entries.All(e => !e.CanApplyDirectly || e.Plan.ResolvedTier <= 2), "Planner must not offer a plan above the tool's reach as ready");
+
+        ForgeModelDefinition food = catalog.CraftModel.ForgeModels.First(f => f.KindOf("food.body_meal") != null);
+        CraftingRecipeDefinition meal = catalog.CraftingRecipes.All.First(r => r.ForgeClass == "food.body_meal");
+        var slots = food.KindOf("food.body_meal")!.SlotList;
+        string main = catalog.Items.All.First(slots[0].Accepts).Id, meat = catalog.Items.All.First(d => slots[1].Accepts(d) && !slots[0].Accepts(d)).Id;
+        int max = food.CapOf("food.body_meal");
+        OptimizationPlan Placed(int meatCount) => CraftPreviewBuilder.EvaluatePlaced(req with { Recipe = meal, Placed = new[] { (main, 1), (meat, meatCount) } });
+        Assert(Placed(max - 1).CanCraft && !Placed(max).CanCraft && !Placed(2).CanCraft, "Hand-placed slotted trays must follow the piece band");
+        Console.WriteLine("  Checked tool reach, recipe book cap, commissions and slotted piece bands.");
+    }
+
     private static void VerifyLatencyAndLateGameBenchmark(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
     {
         Console.WriteLine("\n=== [15] Late-Game Inventory Latency & Savings Benchmark ===");
@@ -729,6 +779,21 @@ internal static class Program
                 savingsCount++;
                 totalPctSaved += (plan.VanillaBaseCost - plan.TotalBaseCost) * 100.0 / plan.VanillaBaseCost;
             }
+        }
+        foreach (OptimizeMode mode in new[] { OptimizeMode.Economy, OptimizeMode.Balanced, OptimizeMode.Quality, OptimizeMode.Profit })
+        {
+            var perMode = new List<double>();
+            long allocated = GC.GetAllocatedBytesForCurrentThread();
+            foreach (CraftingRecipeDefinition r in recipes)
+            {
+                var req = new OptimizationRequest(world, richOwner, catalog, r, Array.Empty<(string, int)>(), 6, mode, 2, 5, 5, ComputeVanillaSavings: false);
+                var sw = Stopwatch.StartNew();
+                CraftOptimizer.Optimize(req);
+                perMode.Add(sw.Elapsed.TotalMilliseconds);
+            }
+            allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+            perMode.Sort();
+            Console.WriteLine($"  {mode}: p50={perMode[perMode.Count / 2]:F2}ms, max={perMode[^1]:F2}ms, {allocated / 1024.0 / recipes.Count:F0} KB per solve");
         }
         timesMs.Sort();
         double p50 = timesMs[timesMs.Count / 2];

@@ -37,6 +37,7 @@ public sealed class MarketValuationContext
     private readonly WorldSnapshot? _world;
     private readonly IContentCatalog _content;
     private readonly ConcurrentDictionary<string, ItemAcquisitionSnapshot> _acqCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string ItemId, int Owned, string? Specialty, OptimizeMode Mode), double> _unitCosts = new();
     private readonly IReadOnlyDictionary<string, int>? _ownedUsableOverride;
     private readonly IReadOnlyDictionary<string, double>? _missingCostOverride;
 
@@ -58,7 +59,38 @@ public sealed class MarketValuationContext
         return _acqCache.GetOrAdd(itemId, id => MaterialSourcingService.InspectAcquisition(_world, _content, id, includeUndiscovered: false));
     }
 
-    public double GetUnitCost(ItemDefinition item, int ownedUsable, string? targetSpecialtyId, OptimizeMode mode)
+    private readonly ConcurrentDictionary<(string Discipline, string ClassId, int Tier, string? Preferred, string? Reader), ItemDefinition?> _products = new();
+    private readonly ConcurrentDictionary<(string ItemId, int Score, bool Insight), (double Waste, double Top, double Quality, double UnitSale)> _outcomes = new();
+
+    /// <summary>The item this class yields at a capped tray tier, honouring the player's pick.</summary>
+    public ItemDefinition? ProductOf(ForgeModelDefinition forge, string classId, int cappedTier, string? preferredId, WorldCharacter? reader) =>
+        _products.GetOrAdd((forge.Discipline, classId, cappedTier, preferredId, reader?.PersonId), _ =>
+        {
+            GearLinesDefinition gear = _content.CombatModel.Gear ?? GearLinesDefinition.Empty;
+            var made = ForgeRules.Candidates(classId, cappedTier, _content.Items, gear, forge);
+            ItemDefinition? pick = (string.IsNullOrEmpty(preferredId) ? null : made.FirstOrDefault(c => c.Id == preferredId)) ?? made.FirstOrDefault();
+            int book = pick == null || reader == null ? int.MaxValue : RecipeBooks.CapOf(reader, pick, _content);
+            if (pick == null || pick.Tier <= book) return pick;
+            string family = RecipeBookCatalog.KeyOf(pick);
+            for (int tier = book; tier > 0; tier--)
+            {
+                ItemDefinition? lower = ForgeRules.Candidates(classId, tier, _content.Items, gear, forge).FirstOrDefault(c => RecipeBookCatalog.KeyOf(c) == family);
+                if (lower != null) return lower;
+            }
+            return null;
+        });
+
+    public (double Waste, double Top, double Quality, double UnitSale) OutcomeOf(ForgeModelDefinition forge, ItemDefinition product, int score, bool insight) =>
+        _outcomes.GetOrAdd((product.Id, score, insight), _ =>
+        {
+            CraftOptimizer.ComputeQualityStats(forge, _content.ItemQuality, score, insight, out var _, out double waste, out double top, out double quality, out var _);
+            return (waste, top, quality, CraftOptimizer.EstimateExpectedSaleStones(product, _content, score, insight, 1, forge));
+        });
+
+    public double GetUnitCost(ItemDefinition item, int ownedUsable, string? targetSpecialtyId, OptimizeMode mode) =>
+        _unitCosts.GetOrAdd((item.Id, ownedUsable, targetSpecialtyId, mode), _ => ComputeUnitCost(item, targetSpecialtyId, mode));
+
+    private double ComputeUnitCost(ItemDefinition item, string? targetSpecialtyId, OptimizeMode mode)
     {
         ItemAcquisitionSnapshot? acq = GetAcquisition(item.Id);
 

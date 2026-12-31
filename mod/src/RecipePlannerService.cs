@@ -112,7 +112,7 @@ public static class RecipePlannerService
 
             ItemAcquisitionSnapshot acq = MaterialSourcingService.InspectAcquisition(world, content, item.Id, revealAll);
             int realisticGather = acq.HasOpenGather
-                ? Math.Max(acq.TotalGatherStock, acq.BestGatherDailyRate > 0 ? Math.Min(10, (int)Math.Ceiling(acq.BestGatherDailyRate * 3)) : 0)
+                ? Math.Max(acq.TotalGatherStock, acq.BestGatherDailyRate > 0 ? Math.Min(10, (int)Math.Floor(acq.BestGatherDailyRate * 3)) : 0)
                 : (acq.TotalGatherStock > 0 ? acq.TotalGatherStock : 0);
             int externalStock = acq.TotalShopStock + realisticGather;
             bool isObtainable = ownedUsable >= 1 || externalStock >= 1;
@@ -168,11 +168,15 @@ public static class RecipePlannerService
                 $"当前{recipe.CraftDiscipline}技艺 {playerCraftTier} 品，制作 {targetTier} 品会被压阶（需提升技艺或委托）。",
                 $"Current {recipe.CraftDiscipline} Tier {playerCraftTier} < target Tier {targetTier} (will cap unless commissioned)."));
         }
-        if (toolTier > 0 && targetTier > 0 && toolTier < targetTier)
+        bool bookMissing = !commissioned && RecipeBooks.IsPlayer(player) && new CraftingService(content).RecipeCapOf(player, recipe) == 0;
+        int toolLimit = commissioned || toolTier <= 0
+            ? int.MaxValue
+            : CraftingService.ToolReach(player, toolTier, recipe.CraftDiscipline, content) + 1;
+        if (targetTier > toolLimit)
         {
             globalUnmet.Add(UiTextHelper.L(
-                $"当前工具 {toolTier} 品，可能限制 {targetTier} 品起炼或产量。",
-                $"Current tool Tier {toolTier} < target Tier {targetTier}."));
+                $"当前工具最多做到 {toolLimit} 品，做 {targetTier} 品需换更高阶工具。",
+                $"Current tool reaches Tier {toolLimit} at most; Tier {targetTier} needs a better tool."));
         }
 
         OptimizationRequest MakeReq(OptimizeMode mode, bool frugal = false, string? specOverride = null, WorldCharacter? ownerOverride = null) => new(
@@ -257,7 +261,8 @@ public static class RecipePlannerService
                     MakeReq(mode), virtualStacks, batchCount, plan, content);
             }
 
-            bool canApply = totalMissing == 0 && (targetTier <= 0 || playerCraftTier >= plan.ResolvedTier || commissioned);
+            bool canApply = totalMissing == 0 && (targetTier <= 0 || playerCraftTier >= plan.ResolvedTier || commissioned)
+                && plan.ResolvedTier <= toolLimit && !bookMissing;
 
             entries.Add(new PlannedRecipeEntry(
                 label, mode, plan, batchCount, ingList,

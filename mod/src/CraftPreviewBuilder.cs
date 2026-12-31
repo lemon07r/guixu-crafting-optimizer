@@ -101,6 +101,19 @@ public static class CraftPreviewBuilder
                 canCraft = false;
                 missing.Add(new MissingRequirement(req.Recipe.ForgeClass, 0, 1, Array.Empty<string>(), false, fit.Problem));
             }
+            else
+            {
+                var (minP, maxP) = CraftOptimizer.PieceLimits(forge, req.Recipe.ForgeClass, req.Placed, content.Items);
+                int pieces = ForgeRules.Pieces(req.Placed);
+                if (pieces < minP || pieces > maxP)
+                {
+                    canCraft = false;
+                    missing.Add(new MissingRequirement(ForgeNeed.TotalRole, 0, Math.Max(0, minP - pieces), Array.Empty<string>(), false,
+                        pieces < minP
+                            ? UiTextHelper.L($"还差 {minP - pieces} 件材料", $"Need {minP - pieces} more pieces")
+                            : UiTextHelper.L($"超出上限 {pieces - maxP} 件", $"Exceeds max by {pieces - maxP}")));
+                }
+            }
         }
         else
         {
@@ -136,52 +149,27 @@ public static class CraftPreviewBuilder
             }
         }
 
-        if (!canCraft)
-        {
-            return new OptimizationPlan(
-                CanCraft: false,
-                Inputs: req.Placed,
-                ResolvedTier: 0,
-                RawTier: ForgeRules.TierOf(req.Placed, content.Items, forge, req.Recipe.ForgeClass),
-                OutputItemId: null,
-                Score: null,
-                QualityOdds: new Dictionary<int, double>(),
-                WastePct: 0,
-                TopPct: 0,
-                ExpectedQuality: 0,
-                Units: 0,
-                PotencyPct: 0,
-                TotalBaseCost: MaterialValuer.TotalBaseCost(req.Placed, content.Items),
-                TotalEffectiveCost: MaterialValuer.TotalEffectiveCost(req.Placed, ownedMap, content),
-                VanillaBaseCost: 0,
-                GuaranteedSecondLine: null,
-                GuaranteedSpecialty: null,
-                StatWeights: new Dictionary<string, int>(),
-                HasCraftInsightPromotion: insightPromo,
-                Missing: missing,
-                BlockedProtectedItems: Array.Empty<string>());
-        }
+        if (!canCraft) return Refused();
 
         int effectiveCraftCap = req.Commissioned ? 9 : Math.Max(1, craftTier);
-        ItemDefinition? prefItem = !string.IsNullOrEmpty(req.PreferredOutputId) ? content.Items.Find(req.PreferredOutputId) : null;
-        if (!req.Commissioned && RecipeBooks.IsPlayer(req.Owner))
-        {
-            int recipeCap = new CraftingService(content).RecipeCapOf(req.Owner, req.Recipe, prefItem);
-            if (recipeCap == 0)
-            {
-                effectiveCraftCap = 0;
-            }
-            else if (recipeCap > 0 && recipeCap < effectiveCraftCap)
-            {
-                effectiveCraftCap = recipeCap;
-            }
-        }
+        WorldCharacter? reader = !req.Commissioned && RecipeBooks.IsPlayer(req.Owner) ? req.Owner : null;
+        MarketValuationContext market = req.MarketContext ?? new MarketValuationContext(req.World, content);
         int rawTier = ForgeRules.TierOf(req.Placed, content.Items, forge, req.Recipe.ForgeClass);
         int cappedTier = ForgeRules.Capped(rawTier, effectiveCraftCap);
-        IReadOnlyList<ItemDefinition> candidates = ForgeRules.Candidates(req.Recipe.ForgeClass, cappedTier, content.Items, gearLines, forge);
-        ItemDefinition? picked = (prefItem != null
-            ? candidates.FirstOrDefault(c => c.Id == prefItem.Id)
-            : null) ?? candidates.FirstOrDefault();
+        ItemDefinition? picked = market.ProductOf(forge, req.Recipe.ForgeClass, cappedTier, req.PreferredOutputId, reader);
+        if (picked == null && market.ProductOf(forge, req.Recipe.ForgeClass, cappedTier, req.PreferredOutputId, null) is ItemDefinition unread)
+        {
+            missing.Add(new MissingRequirement(req.Recipe.ForgeClass, unread.Tier, 1, Array.Empty<string>(), false,
+                UiTextHelper.L("尚未习得此配方必需的图纸/方子", "The required recipe book is not learned yet")));
+            return Refused();
+        }
+        int toolLimit = req.ToolTierLimit;
+        if ((picked?.Tier ?? cappedTier) > toolLimit)
+        {
+            missing.Add(new MissingRequirement(req.Recipe.ForgeClass, picked?.Tier ?? cappedTier, 1, Array.Empty<string>(), false,
+                UiTextHelper.L($"工具最多做到 {toolLimit} 品", $"This tool reaches Tier {toolLimit} at most")));
+            return Refused();
+        }
 
         int resolvedTier = picked?.Tier ?? cappedTier;
         bool bears = picked != null && ItemQualityRules.Bears(picked, gearLines);
@@ -208,11 +196,11 @@ public static class CraftPreviewBuilder
             : null;
 
         int baseCost = MaterialValuer.TotalBaseCost(req.Placed, content.Items);
-        double effCost = MaterialValuer.TotalEffectiveCost(req.Placed, ownedMap, content, specialty?.Id);
+        double effCost = MaterialValuer.TotalEffectiveCost(req.Placed, ownedMap, content, specialty?.Id, market, req.Mode);
         double expectedSale = picked != null
             ? CraftOptimizer.EstimateExpectedSaleStones(picked, content, score?.Total ?? 999, insightPromo, units, forge)
             : 0.0;
-        double expectedNet = expectedSale - baseCost;
+        double expectedNet = expectedSale - effCost;
         double successUnits = Math.Max(0.01, units * (1.0 - wastePct / 100.0));
         var (maxBatches, maxBatchProducts) = CraftOptimizer.ComputeMaxBatches(req, req.Placed);
 
@@ -240,9 +228,32 @@ public static class CraftPreviewBuilder
             BlockedProtectedItems: Array.Empty<string>(),
             ExpectedSaleStones: expectedSale,
             ExpectedNetProfit: expectedNet,
-            CostPerSuccessUnit: baseCost / successUnits,
+            CostPerSuccessUnit: effCost / successUnits,
             MaxBatches: maxBatches,
             MaxBatchProducts: maxBatchProducts);
+
+        OptimizationPlan Refused() => new OptimizationPlan(
+                CanCraft: false,
+                Inputs: req.Placed,
+                ResolvedTier: 0,
+                RawTier: ForgeRules.TierOf(req.Placed, content.Items, forge, req.Recipe.ForgeClass),
+                OutputItemId: null,
+                Score: null,
+                QualityOdds: new Dictionary<int, double>(),
+                WastePct: 0,
+                TopPct: 0,
+                ExpectedQuality: 0,
+                Units: 0,
+                PotencyPct: 0,
+                TotalBaseCost: MaterialValuer.TotalBaseCost(req.Placed, content.Items),
+                TotalEffectiveCost: MaterialValuer.TotalEffectiveCost(req.Placed, ownedMap, content),
+                VanillaBaseCost: 0,
+                GuaranteedSecondLine: null,
+                GuaranteedSpecialty: null,
+                StatWeights: new Dictionary<string, int>(),
+                HasCraftInsightPromotion: insightPromo,
+                Missing: missing,
+                BlockedProtectedItems: Array.Empty<string>());
     }
 
     public static RichCraftPreview BuildRichPreview(OptimizationPlan plan, OptimizationRequest req)
@@ -489,7 +500,7 @@ public static class CraftPreviewBuilder
         {
             int shortSum = plan.Missing.Sum(m => m.ShortQty);
             return shortSum > 0
-                ? UiTextHelper.L($"预览: 缺{shortSum}料", $"Preview: -{shortSum}")
+                ? UiTextHelper.L($"预览: 缺{shortSum}料", $"Preview: Short {shortSum}")
                 : UiTextHelper.L("预览: 材料不足", "Preview: Short");
         }
 

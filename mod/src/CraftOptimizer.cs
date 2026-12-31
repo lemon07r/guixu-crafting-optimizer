@@ -55,7 +55,16 @@ public sealed record OptimizationRequest(
     bool StrictTargets = false,
     bool? AllowOptionalWondersOverride = null,
     bool IgnoreProtection = false,
-    MarketValuationContext? MarketContext = null);
+    MarketValuationContext? MarketContext = null)
+{
+    /// <summary>Highest output tier the selected tool can start; int.MaxValue when unlimited or unknown.</summary>
+    public int ToolTierLimit => Commissioned || ToolTier <= 0
+        ? int.MaxValue
+        : CraftingService.ToolReach(Owner, ToolTier, Recipe.CraftDiscipline, Content) + 1;
+
+    /// <summary>The player whose recipe books limit the product; null when books do not apply.</summary>
+    internal WorldCharacter? Reader { get; init; }
+}
 
 public sealed record OptimizationPlan(
     bool CanCraft,
@@ -94,7 +103,7 @@ public static class CraftOptimizer
     [ThreadStatic]
     internal static bool BypassTopUpPatch;
 
-    private const int MaxParetoPerKey = 4;
+    private const int MaxParetoPerKey = 32;
 
     private readonly record struct CandItem(
         ItemDefinition Def,
@@ -118,7 +127,21 @@ public static class CraftOptimizer
         int DistinctCount,
         int BiasCount,
         double DepletionPenalty,
-        Dictionary<string, int> Counts);
+        DpState? Previous,
+        string ItemId,
+        int Quantity)
+    {
+        /// <summary>Added pieces are chained rather than copied, so only trays that reach the final check are built.</summary>
+        public List<(string ItemId, int Quantity)> Tray(Dictionary<string, int> floor)
+        {
+            var added = new Dictionary<string, int>(floor, StringComparer.Ordinal);
+            for (DpState? s = this; s != null; s = s.Previous)
+            {
+                if (s.Quantity > 0) added[s.ItemId] = s.Quantity;
+            }
+            return added.Select(x => (x.Key, x.Value)).ToList();
+        }
+    }
 
     public static TargetCompatibility CheckTargetCompatibility(
         IContentCatalog content,
@@ -182,13 +205,27 @@ public static class CraftOptimizer
             if (recipeCap == 0)
             {
                 warnings.Add(UiTextHelper.L(
-                    "尚未习得此配方必需的图纸/方子，当前炼制将会成废。",
-                    "Recipe book required for this recipe is not yet learned (will produce waste)."));
+                    "尚未习得此配方必需的图纸/方子，无法开工，仅供备料参考。",
+                    "The required recipe book is not learned yet, so this cannot be started; use the plan for gathering only."));
             }
-            else if (recipeCap > 0 && recipeCap < effectiveCraftCap)
+            else
             {
-                effectiveCraftCap = recipeCap;
+                // The game resolves the product first and then applies that product's own book.
+                req = req with { Reader = req.Owner };
+                if (req.TargetTier > recipeCap && recipeCap < effectiveCraftCap)
+                {
+                    warnings.Add(UiTextHelper.L(
+                        $"所学方子最多做到 {recipeCap} 品，已按 {recipeCap} 品配料。",
+                        $"Your recipe books reach Tier {recipeCap} at most; planned for Tier {recipeCap}."));
+                }
             }
+        }
+        int toolLimit = req.ToolTierLimit;
+        if (req.TargetTier > toolLimit && toolLimit < effectiveCraftCap)
+        {
+            warnings.Add(UiTextHelper.L(
+                $"工具最多做到 {toolLimit} 品，已按 {toolLimit} 品配料。",
+                $"This tool reaches Tier {toolLimit} at most; planned for Tier {toolLimit}."));
         }
         int aptitude = req.Aptitude > 0 ? req.Aptitude : req.Owner.Profile.CraftAptitudes.GetValueOrDefault(req.Recipe.CraftDiscipline);
         int affinity = req.AffinityScore > 0 ? req.AffinityScore : CraftAffinityRules.QualityPoints(req.Owner, content.CraftModel, req.Recipe.CraftDiscipline);
@@ -199,6 +236,7 @@ public static class CraftOptimizer
             && SoulInsightService.Mastered(req.Owner, req.Recipe.CraftDiscipline, content);
 
         MarketValuationContext market = req.MarketContext ?? new MarketValuationContext(req.World, content);
+        req = req with { MarketContext = market };
 
         var ownedMap = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (ItemStack s in req.Owner.Items)
@@ -265,6 +303,12 @@ public static class CraftOptimizer
 
         if (bestInputs == null || bestInputs.Count == 0)
         {
+            if (req.Frugal)
+            {
+                // The fewest pieces cannot reach the tier; the cheapest tray that can is the next best saving.
+                OptimizationPlan relaxed = Optimize(req with { Frugal = false, Mode = OptimizeMode.Economy });
+                if (relaxed.CanCraft) return relaxed;
+            }
             return new OptimizationPlan(
                 CanCraft: false,
                 Inputs: effectivePlaced,
@@ -293,6 +337,7 @@ public static class CraftOptimizer
                 TargetWarning: string.Join(" ", warnings.Distinct()));
         }
 
+        bestInputs = PlaceableOrder(kind, bestInputs, req.MaxDistinctSlots, content.Items) ?? bestInputs;
         return EvaluatePlan(req, forge, kind, bestInputs, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo,
             ownedMap, market, vanillaBaseCost, missing, blockedItems.ToList(),
             targetAffixSatisfied, targetSpecialtySatisfied, targetQualitySatisfied,
@@ -302,6 +347,7 @@ public static class CraftOptimizer
     public static IReadOnlyDictionary<OptimizeMode, OptimizationPlan> CompareModes(OptimizationRequest baseReq)
     {
         var result = new Dictionary<OptimizeMode, OptimizationPlan>();
+        baseReq = baseReq with { MarketContext = baseReq.MarketContext ?? new MarketValuationContext(baseReq.World, baseReq.Content) };
         foreach (OptimizeMode mode in new[] { OptimizeMode.Economy, OptimizeMode.Balanced, OptimizeMode.Quality, OptimizeMode.Profit })
         {
             result[mode] = Optimize(baseReq with { Mode = mode, ComputeVanillaSavings = false });
@@ -426,10 +472,14 @@ public static class CraftOptimizer
         bool allowOptionalWonders = req.AllowOptionalWondersOverride
             ?? (req.Mode == OptimizeMode.Quality && ModConfig.Current.AllowOptionalWondersInQuality);
 
+        // Uncapped tier-free slots (a meal's base) are left to the search: extra pieces there can raise yield and input score cheaply.
+        var baseSlots = nonFillingSlots.Where(s => !kind.Batch && !s.Tier && s.Max == 0 && !s.AllClasses
+            && ownedMap.Keys.Any(id => items.Find(id) is ItemDefinition d && s.Accepts(d))).ToList();
+
         // Enumerate smart fixed-slot configurations when non-filling slots have Tier==true (e.g. Talisman blank+ink, Beast Meal catalyst)
         // so cross-slot mixed-grade averaging (e.g. T1 blank + T1 ink + T4 main = Tier 2) is explored!
         var fixedConfigs = BuildFixedSlotConfigs(
-            nonFillingSlots, placedFixed, placedForFilling, req, content, ownedMap, placedMap, market,
+            nonFillingSlots.Except(baseSlots).ToList(), placedFixed, placedForFilling, req, content, ownedMap, placedMap, market,
             allowOptionalWonders, blockedItems, missing, maxConfigs: 24);
 
         if (fixedConfigs.Count == 0)
@@ -445,85 +495,124 @@ public static class CraftOptimizer
             allowWonder: allowFillWonder,
             req.Mode, ModConfig.Current, targetSpecialtyId: null, blockedItems, forge, req.IgnoreProtection, market);
 
-        int targetTier = ResolveTargetTier(req, forge, kind, effectiveCraftCap, fillCands);
+        // In slotted recipes IsMain marks base pieces, so the search keeps their count apart from the tiered pieces.
+        fillCands = fillCands.Select(c => c with { IsMain = false }).ToList();
+        if (baseSlots.Count > 0)
+        {
+            var known = fillCands.Select(c => c.Def.Id).ToHashSet(StringComparer.Ordinal);
+            fillCands.AddRange(BuildCandidates(content, ownedMap, placedMap,
+                    d => !known.Contains(d.Id) && baseSlots.Any(s => s.Accepts(d)),
+                    Array.Empty<string>(), allowOptionalWonders || baseSlots.Any(s => s.Wonder),
+                    req.Mode, ModConfig.Current, targetSpecialtyId: null, blockedItems, forge, req.IgnoreProtection, market)
+                .Select(c => c with { IsMain = true }));
+
+            foreach (ForgeSlotDefinition slot in baseSlots)
+            {
+                int need = Math.Max(1, slot.Min);
+                int usable = fillCands.Where(c => slot.Accepts(c.Def)).Sum(c => c.Available);
+                if (usable >= need) continue;
+                bool blocked = blockedItems.Any(id => items.Find(id) is ItemDefinition d && slot.Accepts(d));
+                missing.Add(new MissingRequirement(slot.Role, 0, need - usable,
+                    items.All.Where(slot.Accepts).Select(d => d.Id).Take(12).ToList(),
+                    blocked,
+                    blocked
+                        ? UiTextHelper.L("部分材料受保护或预留限制", "Blocked by protection/reserve")
+                        : UiTextHelper.L("材料数量不足", "Insufficient stock")));
+                return null;
+            }
+        }
+
+        int targetTier = ResolveTargetTier(req, forge, kind, effectiveCraftCap, fillCands.Where(c => !c.IsMain).ToList());
         int minScoreReq = MinScoreForQualityChance(forge, req.MinQualityTarget, req.MinQualityChancePct, insightPromo);
 
         IReadOnlyList<(string ItemId, int Quantity)>? globalBest = null;
         double globalBestObj = double.NegativeInfinity;
         bool globalQualOk = false;
 
-        foreach (var fixedInputs in fixedConfigs)
+        // Pieces past the normal band only add potency, so Economy and Profit use them only when nothing else reaches the tier.
+        bool extrasLast = req.Mode is OptimizeMode.Economy or OptimizeMode.Profit;
+        SearchConfigs(allowExtras: !extrasLast);
+        if (globalBest == null && extrasLast && !req.Frugal) SearchConfigs(allowExtras: true);
+
+        void SearchConfigs(bool allowExtras)
         {
-            var effectiveCands = new List<CandItem>();
-            foreach (CandItem c in fillCands)
+            foreach (var fixedInputs in fixedConfigs)
             {
-                int usedFixed = fixedInputs.GetValueOrDefault(c.Def.Id);
-                int fillPlaced = placedForFilling.GetValueOrDefault(c.Def.Id);
-                int avail = Math.Max(fillPlaced, c.Available - usedFixed);
-                if (avail > 0)
+                // One base slot holds one stack, so a hand-placed base leaves no room for another.
+                bool basePlaced = baseSlots.Count == 1 && fixedInputs.Keys.Any(id => items.Find(id) is ItemDefinition d && baseSlots[0].Accepts(d));
+                var effectiveCands = new List<CandItem>();
+                foreach (CandItem c in fillCands)
                 {
-                    effectiveCands.Add(c with { Available = avail, Placed = fillPlaced });
+                    if (basePlaced && c.IsMain && !fixedInputs.ContainsKey(c.Def.Id)) continue;
+                    int usedFixed = fixedInputs.GetValueOrDefault(c.Def.Id);
+                    int fillPlaced = placedForFilling.GetValueOrDefault(c.Def.Id);
+                    int avail = Math.Max(fillPlaced, c.Available - usedFixed);
+                    if (avail > 0)
+                    {
+                        effectiveCands.Add(c with { Available = avail, Placed = fillPlaced });
+                    }
                 }
-            }
 
-            int fixedPieces = fixedInputs.Values.Sum();
-            var (bandMin, bandMax) = ForgeRules.BandAt(forge, classId, targetTier, items);
-            int maxBandFactor = kind.LiftedPieceFactor > 1 ? kind.LiftedPieceFactor : 1;
-            int capMax = forge.CapOf(classId);
-            int minFill = Math.Max(fillSlot.Min, Math.Max(1, bandMin - fixedPieces));
-            int effectiveBandMax = bandMax * maxBandFactor;
-            int maxFill = req.Frugal
-                ? minFill
-                : Math.Max(minFill, (req.Mode == OptimizeMode.Quality && forge.ExtraPieces > 0 ? capMax : effectiveBandMax) - fixedPieces);
+                int fixedPieces = fixedInputs.Values.Sum();
+                int bandMin = ForgeRules.BandAt(forge, classId, targetTier, items).Min;
+                int extraPieces = forge.CapOf(classId) - forge.BandOf(classId).Max;
+                int bandCeiling = forge.BandOf(classId).Max * (kind.LiftToLowest ? Math.Max(1, kind.LiftedPieceFactor) : 1);
+                int minFill = Math.Max(fillSlot.Min, Math.Max(1, bandMin - fixedPieces));
+                int maxFill = req.Frugal
+                    ? Math.Max(minFill, kind.LiftToLowest ? bandMin * Math.Max(1, kind.LiftedPieceFactor) - fixedPieces : 0)
+                    : Math.Max(minFill, bandCeiling + (allowExtras ? extraPieces : 0) - fixedPieces);
 
-            int distinctBudget = Math.Max(0, req.MaxDistinctSlots - fixedInputs.Keys.Count(k => !placedForFilling.ContainsKey(k)));
+                int distinctBudget = Math.Max(0, req.MaxDistinctSlots - fixedInputs.Keys.Count(k => !placedForFilling.ContainsKey(k)));
 
-            // For AllClasses filling slots (e.g. pill.seclusion_restore), ensure at least one item per required class
-            IReadOnlyList<(string ItemId, int Quantity)>? result = null;
-            bool qualOk = false;
+                // For AllClasses filling slots (e.g. pill.seclusion_restore), ensure at least one item per required class
+                IReadOnlyList<(string ItemId, int Quantity)>? result = null;
+                bool qualOk = false;
 
-            if (fillSlot.AllClasses && fillSlot.ClassList.Count > 0)
-            {
-                result = SolveAllClassesFill(
-                    fillSlot, effectiveCands, placedForFilling, fixedInputs,
-                    minFill, maxFill, targetTier, distinctBudget,
-                    req, forge, kind, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo,
-                    ownedMap, market, minScoreReq, out qualOk);
-            }
-            else
-            {
-                var pruned = PruneCandidates(effectiveCands, placedForFilling, targetStatBias: null, targetSpecialtyItemId: null, maxFill);
-                result = SolveBoundedTierDp(
-                    pruned, placedForFilling, mandatory: new Dictionary<string, int>(StringComparer.Ordinal),
-                    minFill, maxFill, targetTier, distinctBudget,
-                    req, forge, kind, fixedInputs, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo,
-                    ownedMap, market, minScoreReq, enforceBiasMajority: false, out qualOk);
-            }
+                if (fillSlot.AllClasses && fillSlot.ClassList.Count > 0)
+                {
+                    result = SolveAllClassesFill(
+                        fillSlot, effectiveCands, placedForFilling, fixedInputs,
+                        minFill, maxFill, targetTier, distinctBudget,
+                        req, forge, kind, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo,
+                        ownedMap, market, minScoreReq, out qualOk);
+                }
+                else
+                {
+                    var pruned = PruneCandidates(effectiveCands, placedForFilling, targetStatBias: null, targetSpecialtyItemId: null, maxFill);
+                    result = SolveBoundedTierDp(
+                        pruned, placedForFilling, mandatory: new Dictionary<string, int>(StringComparer.Ordinal),
+                        minFill, maxFill, targetTier, distinctBudget,
+                        req, forge, kind, fixedInputs, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo,
+                        ownedMap, market, minScoreReq, enforceBiasMajority: false, out qualOk);
+                }
 
-            if (result == null) continue;
+                if (result == null) continue;
 
-            var combined = MergeLists(fixedInputs, result);
-            int actualTier = ActualResolvedTier(combined, req, forge, effectiveCraftCap, out ItemDefinition? picked);
-            if (req.TargetTier > 0 && actualTier < targetTier && !kind.FixedTier)
-            {
-                // Cannot reach requested tier with this fixed combo
-                continue;
-            }
-            if (req.TargetTier > 0 && targetTier < effectiveCraftCap && actualTier > targetTier && !kind.FixedTier)
-            {
-                // Strict no-upgrade violated
-                continue;
-            }
+                var combined = MergeLists(fixedInputs, result);
+                int actualTier = ActualResolvedTier(combined, req, forge, effectiveCraftCap, out ItemDefinition? picked);
+                if (actualTier <= 0) continue;
+                if (req.TargetTier > 0 && actualTier < targetTier && !kind.FixedTier)
+                {
+                    // Cannot reach requested tier with this fixed combo
+                    continue;
+                }
+                if (req.TargetTier > 0 && actualTier > targetTier && !kind.FixedTier)
+                {
+                    // Strict no-upgrade violated
+                    continue;
+                }
+                if (actualTier > req.ToolTierLimit) continue;
 
-            bool bears = picked != null && ItemQualityRules.Bears(picked, content.CombatModel.Gear ?? GearLinesDefinition.Empty);
-            bool effQualOk = !bears || qualOk;
-            double obj = ScoreObjective(req, forge, kind, combined, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
+                bool bears = picked != null && ItemQualityRules.Bears(picked, content.CombatModel.Gear ?? GearLinesDefinition.Empty);
+                bool effQualOk = !bears || qualOk;
+                double obj = ScoreObjective(req, forge, kind, combined, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
 
-            if ((effQualOk && !globalQualOk) || (effQualOk == globalQualOk && obj > globalBestObj))
-            {
-                globalBestObj = obj;
-                globalBest = combined;
-                globalQualOk = effQualOk;
+                if ((effQualOk && !globalQualOk) || (effQualOk == globalQualOk && obj > globalBestObj))
+                {
+                    globalBestObj = obj;
+                    globalBest = combined;
+                    globalQualOk = effQualOk;
+                }
             }
         }
 
@@ -541,7 +630,7 @@ public static class CraftOptimizer
             return globalBest;
         }
 
-        int curAvail = fillCands.Sum(c => c.Available);
+        int curAvail = fillCands.Where(c => !c.IsMain).Sum(c => c.Available);
         var (bMin, _) = ForgeRules.BandAt(forge, classId, targetTier, items);
         int needEst = Math.Max(fillSlot.Min, Math.Max(1, bMin - fixedConfigs[0].Values.Sum()));
         string reason = fillCands.Any(c => c.BlockedByProtection)
@@ -587,13 +676,13 @@ public static class CraftOptimizer
             .Where(cc => !placedForFilling.Keys.Any(id => items.Find(id)?.CraftClass == cc))
             .ToList();
 
-        // Build per-class top candidates (best per tier by cost) so mixed-grade G4+G1 across classes is explored!
+        // Build per-class top candidates (cheapest per tier and rarity) so mixed-grade G4+G1 across classes is explored!
         var classChoices = new List<List<CandItem>>();
         foreach (string cc in missingClasses)
         {
             var opts = effectiveCands
                 .Where(c => c.Def.CraftClass == cc && c.Available > 0)
-                .GroupBy(c => c.Tier)
+                .GroupBy(c => (c.Tier, c.IsWonder, c.IsRare))
                 .Select(g => g.OrderBy(c => c.EffectiveCost).ThenByDescending(c => c.Available).First())
                 .OrderBy(c => c.EffectiveCost)
                 .ToList();
@@ -601,21 +690,21 @@ public static class CraftOptimizer
             classChoices.Add(opts);
         }
 
-        // Generate up to 16 mandatory class pick combinations
+        // Generate up to 36 mandatory class pick combinations
         var combos = new List<Dictionary<string, int>> { new(StringComparer.Ordinal) };
         foreach (var opts in classChoices)
         {
             var next = new List<Dictionary<string, int>>();
             foreach (var cur in combos)
             {
-                foreach (CandItem pick in opts.Take(4))
+                foreach (CandItem pick in opts.Take(6))
                 {
                     var copy = new Dictionary<string, int>(cur, StringComparer.Ordinal);
                     copy[pick.Def.Id] = copy.GetValueOrDefault(pick.Def.Id) + 1;
                     if (copy.Count <= distinctBudget) next.Add(copy);
                 }
             }
-            combos = next.Take(16).ToList();
+            combos = next.Take(36).ToList();
             if (combos.Count == 0) return null;
         }
 
@@ -633,8 +722,8 @@ public static class CraftOptimizer
             if (res == null) continue;
 
             var combined = MergeLists(fixedInputs, res);
-            int actualTier = ActualResolvedTier(combined, req, forge, effectiveCraftCap, out _);
-            double obj = ScoreObjective(req, forge, kind, combined, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
+            int actualTier = ActualResolvedTier(combined, req, forge, effectiveCraftCap, out ItemDefinition? picked);
+            double obj = ScoreObjective(req, forge, kind, combined, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
             if ((qOk && !bestQualOk) || (qOk == bestQualOk && obj > bestObj))
             {
                 bestObj = obj;
@@ -661,9 +750,12 @@ public static class CraftOptimizer
     {
         ItemCatalogDefinition items = content.Items;
         var configs = new List<Dictionary<string, int>> { new(placedFixed, StringComparer.Ordinal) };
+        ForgeModelDefinition model = content.CraftModel.ForgeOf(req.Recipe.CraftDiscipline) ?? content.CraftModel.ForgeRules;
+        var roles = ForgeRules.TrayRoles(model.KindOf(req.Recipe.ForgeClass), req.MaxDistinctSlots);
 
         foreach (ForgeSlotDefinition slot in nonFillingSlots)
         {
+            bool onePosition = !slot.AllClasses && roles.Count(r => r == slot) == 1;
             int need = Math.Max(1, slot.Min);
             bool allowW = slot.Wonder || allowOptionalWonders;
             var cands = BuildCandidates(content, ownedMap, placedMap,
@@ -718,14 +810,12 @@ public static class CraftOptimizer
                 }
 
                 int rem = need - cur;
-                // Keep best candidate per tier (plus cheapest overall) when slot.Tier == true or single item; otherwise greedy fill
-                var reps = slot.Tier
-                    ? cands.GroupBy(c => (c.Tier, c.IsWonder, c.IsRare))
-                        .Select(g => g.OrderByDescending(c => seedMap.ContainsKey(c.Def.Id)).ThenBy(c => c.EffectiveCost).First())
-                        .OrderBy(c => c.EffectiveCost)
-                        .Take(6)
-                        .ToList()
-                    : cands.OrderByDescending(c => seedMap.ContainsKey(c.Def.Id)).ThenBy(c => c.EffectiveCost).Take(3).ToList();
+                // Keep the cheapest candidate per tier and rarity: even in tier-free slots, higher tiers and rares add score.
+                var reps = cands.Where(c => !onePosition || (c.Available >= need && (cur == 0 || seedMap.ContainsKey(c.Def.Id)))).GroupBy(c => (c.Tier, c.IsWonder, c.IsRare))
+                    .Select(g => g.OrderByDescending(c => seedMap.ContainsKey(c.Def.Id)).ThenBy(c => c.EffectiveCost).First())
+                    .OrderBy(c => c.EffectiveCost)
+                    .Take(6)
+                    .ToList();
 
                 bool addedAny = false;
                 if (rem == 1)
@@ -740,7 +830,30 @@ public static class CraftOptimizer
                         addedAny = true;
                     }
                 }
-                else
+                else if (rem <= 3 || onePosition)
+                {
+                    // A blank needs only 2-3 pieces, so list every mix of the representatives.
+                    void Mix(int index, int left, Dictionary<string, int> tray)
+                    {
+                        if (left == 0)
+                        {
+                            nextConfigs.Add(tray);
+                            addedAny = true;
+                            return;
+                        }
+                        if (index == reps.Count) return;
+                        CandItem c = reps[index];
+                        int already = tray.GetValueOrDefault(c.Def.Id);
+                        for (int n = Math.Min(left, c.Available - already); n >= (onePosition ? left : 1); n--)
+                        {
+                            if (already == 0 && DistinctCount(tray, placedForFilling) >= req.MaxDistinctSlots) break;
+                            Mix(index + 1, left - n, new Dictionary<string, int>(tray, StringComparer.Ordinal) { [c.Def.Id] = already + n });
+                        }
+                        Mix(index + 1, left, tray);
+                    }
+                    Mix(0, rem, seedMap);
+                }
+                if (!addedAny && rem > 1 && !onePosition)
                 {
                     // Multi-piece fixed slot: greedy fill starting from each tier rep
                     foreach (CandItem seed in reps.Take(3))
@@ -820,7 +933,7 @@ public static class CraftOptimizer
             slots, placedFixed, new Dictionary<string, int>(StringComparer.Ordinal),
             req, content, ownedMap, placedMap, market,
             req.AllowOptionalWondersOverride ?? (req.Mode == OptimizeMode.Quality && ModConfig.Current.AllowOptionalWondersInQuality),
-            blockedItems, missing, maxConfigs: 24);
+            blockedItems, missing, maxConfigs: 96);
         if (configs.Count == 0) return null;
 
         // If Batch kind (talisman.blank_*, talisman.ink), also evaluate higher equal-multiple portions when not Frugal
@@ -852,7 +965,15 @@ public static class CraftOptimizer
             }
         }
 
-        int targetTier = req.TargetTier > 0 ? Math.Min(req.TargetTier, effectiveCraftCap) : 0;
+        int toolLimit = req.ToolTierLimit;
+        if (kind.Batch && !req.Frugal)
+        {
+            candidates.AddRange(BatchTrays(req, forge, kind, ownedMap, placedMap, market, blockedItems));
+        }
+
+        int targetTier = req.TargetTier > 0
+            ? ProductTier(req, forge, Math.Min(Math.Min(req.TargetTier, effectiveCraftCap), toolLimit))
+            : 0;
         int minScoreReq = MinScoreForQualityChance(forge, req.MinQualityTarget, req.MinQualityChancePct, insightPromo);
         IReadOnlyList<(string ItemId, int Quantity)>? bestMeeting = null;
         double bestMeetingObj = double.NegativeInfinity;
@@ -862,11 +983,14 @@ public static class CraftOptimizer
         foreach (var cand in candidates)
         {
             var fit = ForgeRules.Fit(kind, cand, items);
-            if (!fit.Ok) continue;
+            if (!fit.Ok || PlaceableOrder(kind, cand, req.MaxDistinctSlots, items) == null) continue;
+            var (minPieces, maxPieces) = PieceLimits(forge, req.Recipe.ForgeClass, cand, items);
+            if (ForgeRules.Pieces(cand) is int pieces && (pieces < minPieces || pieces > maxPieces)) continue;
 
             int actualTier = ActualResolvedTier(cand, req, forge, effectiveCraftCap, out ItemDefinition? picked);
+            if (actualTier <= 0 || actualTier > toolLimit) continue;
             if (targetTier > 0 && actualTier < targetTier && !kind.FixedTier) continue;
-            if (targetTier > 0 && targetTier < effectiveCraftCap && actualTier > targetTier && !kind.FixedTier) continue;
+            if (targetTier > 0 && actualTier > targetTier && !kind.FixedTier) continue;
 
             bool bears = picked != null && ItemQualityRules.Bears(picked, content.CombatModel.Gear ?? GearLinesDefinition.Empty);
             bool qualOk = true;
@@ -876,7 +1000,7 @@ public static class CraftOptimizer
                 qualOk = qScore.Total >= minScoreReq;
             }
 
-            double obj = ScoreObjective(req, forge, kind, cand, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
+            double obj = ScoreObjective(req, forge, kind, cand, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
             if (qualOk)
             {
                 if (obj > bestMeetingObj)
@@ -919,6 +1043,93 @@ public static class CraftOptimizer
         }
         return null;
     }
+
+    /// <summary>
+    /// Cheapest tray for every reachable tier average and portion count of a batch recipe (blanks, ink).
+    /// Slots are averaged separately by the game, so each one is solved alone and the results are combined.
+    /// </summary>
+    private static List<IReadOnlyList<(string ItemId, int Quantity)>> BatchTrays(
+        OptimizationRequest req,
+        ForgeModelDefinition forge,
+        ForgeKindDefinition kind,
+        Dictionary<string, int> ownedMap,
+        Dictionary<string, int> placedMap,
+        MarketValuationContext market,
+        HashSet<string> blockedItems)
+    {
+        var trays = new List<IReadOnlyList<(string ItemId, int Quantity)>>();
+        bool optionalWonders = req.AllowOptionalWondersOverride ?? (req.Mode == OptimizeMode.Quality && ModConfig.Current.AllowOptionalWondersInQuality);
+        int perPortion = kind.SlotList.Sum(s => Math.Max(1, s.Min));
+        int maxPieces = forge.CapOf(req.Recipe.ForgeClass);
+        var roles = ForgeRules.TrayRoles(kind, req.MaxDistinctSlots);
+        var placedBySlot = kind.SlotList.Select(_ => new Dictionary<string, int>(StringComparer.Ordinal)).ToList();
+        foreach (var (id, n) in placedMap)
+        {
+            int at = req.Content.Items.Find(id) is ItemDefinition d ? kind.SlotList.ToList().FindIndex(s => s.Accepts(d)) : -1;
+            if (at < 0) return trays;
+            placedBySlot[at][id] = n;
+        }
+        var slotCands = kind.SlotList.Select(slot => BuildCandidates(req.Content, ownedMap, placedMap, d => slot.Accepts(d),
+            Array.Empty<string>(), slot.Wonder || optionalWonders, req.Mode, ModConfig.Current, null, blockedItems, null, req.IgnoreProtection, market)).ToList();
+
+        for (int portions = 1; portions * perPortion <= maxPieces; portions++)
+        {
+            var combined = new Dictionary<(int Average, int Distinct), (double Cost, Dictionary<string, int> Counts)>
+            {
+                [(0, 0)] = (0.0, new Dictionary<string, int>(StringComparer.Ordinal))
+            };
+            for (int s = 0; s < kind.SlotList.Count && combined.Count > 0; s++)
+            {
+                ForgeSlotDefinition slot = kind.SlotList[s];
+                int need = portions * Math.Max(1, slot.Min);
+                var fills = new Dictionary<(int Pieces, int TierSum, int Distinct), (double Cost, Dictionary<string, int> Counts)>
+                {
+                    [(0, 0, 0)] = (0.0, new Dictionary<string, int>(StringComparer.Ordinal))
+                };
+                int positions = roles.Count(r => r == slot) is > 0 and int own ? own : req.MaxDistinctSlots;
+                foreach (CandItem c in PruneCandidates(slotCands[s], placedBySlot[s], null, null, need))
+                {
+                    int floor = placedBySlot[s].GetValueOrDefault(c.Def.Id);
+                    var before = fills.ToList();
+                    if (floor > 0) fills.Clear(); // hand-placed pieces stay in the tray
+                    foreach (var (key, state) in before)
+                    {
+                        for (int n = Math.Max(1, floor); n <= Math.Min(c.Available, need - key.Pieces) && key.Distinct < positions; n++)
+                        {
+                            var next = (key.Pieces + n, key.TierSum + c.Tier * n, key.Distinct + 1);
+                            double cost = state.Cost + c.EffectiveCost * n;
+                            if (fills.TryGetValue(next, out var known) && known.Cost <= cost) continue;
+                            fills[next] = (cost, new Dictionary<string, int>(state.Counts, StringComparer.Ordinal) { [c.Def.Id] = n });
+                        }
+                    }
+                }
+
+                var merged = new Dictionary<(int Average, int Distinct), (double Cost, Dictionary<string, int> Counts)>();
+                foreach (var (key, state) in combined)
+                {
+                    foreach (var (fill, add) in fills)
+                    {
+                        if (fill.Pieces != need) continue;
+                        var counts = new Dictionary<string, int>(state.Counts, StringComparer.Ordinal);
+                        foreach (var (id, n) in add.Counts) counts[id] = counts.GetValueOrDefault(id) + n;
+                        if (counts.Count > req.MaxDistinctSlots) continue;
+                        // Per-slot averages in units fine enough to stay exact for any slot size a tray allows.
+                        var next = (key.Average + (slot.Tier ? fill.TierSum * AverageUnit / need : 0), counts.Count);
+                        double cost = state.Cost + add.Cost;
+                        if (merged.TryGetValue(next, out var known) && known.Cost <= cost) continue;
+                        merged[next] = (cost, counts);
+                    }
+                }
+                combined = merged;
+            }
+            trays.AddRange(combined.Values
+                .Where(t => t.Counts.All(x => x.Value <= ownedMap.GetValueOrDefault(x.Key)))
+                .Select(t => (IReadOnlyList<(string ItemId, int Quantity)>)t.Counts.Select(x => (x.Key, x.Value)).ToList()));
+        }
+        return trays;
+    }
+
+    private const int AverageUnit = 27720;
 
     private static IReadOnlyList<(string ItemId, int Quantity)>? OptimizeUnslotted(
         OptimizationRequest req,
@@ -1044,6 +1255,7 @@ public static class CraftOptimizer
         int minScoreReq = MinScoreForQualityChance(forge, req.MinQualityTarget, req.MinQualityChancePct, insightPromo);
         IReadOnlyList<(string ItemId, int Quantity)>? bestResult = null;
         double bestObj = double.NegativeInfinity;
+        var bestWarnings = new List<string>();
         bool bestAffixOk = false;
         bool bestSpecOk = false;
         bool bestQualOk = false;
@@ -1063,7 +1275,7 @@ public static class CraftOptimizer
 
             // The DP already enforces ForgeRules.PassesGate (tier-dependent main + wonder gate at the raw tier);
             // additionally require the wonder minimum at the capped/picked output tier.
-            int actualTier = ActualResolvedTier(res, req, forge, effectiveCraftCap, out _);
+            int actualTier = ActualResolvedTier(res, req, forge, effectiveCraftCap, out ItemDefinition? picked);
             int reqWonderMin = forge.WonderMinOf(classId, actualTier);
             if (reqWonderMin > 0)
             {
@@ -1071,7 +1283,7 @@ public static class CraftOptimizer
                 if (wCount < reqWonderMin) continue;
             }
 
-            double obj = ScoreObjective(req, forge, kind, res, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
+            double obj = ScoreObjective(req, forge, kind, res, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
             int satRank = (aOk ? 1 : 0) + (sOk ? 1 : 0) + (qOk ? 2 : 0);
             int bestRank = (bestAffixOk ? 1 : 0) + (bestSpecOk ? 1 : 0) + (bestQualOk ? 2 : 0);
 
@@ -1082,13 +1294,13 @@ public static class CraftOptimizer
                 bestAffixOk = aOk;
                 bestSpecOk = sOk;
                 bestQualOk = qOk;
-                warnings.Clear();
-                warnings.AddRange(localWarnings);
+                bestWarnings = localWarnings;
             }
         }
 
         if (bestResult != null)
         {
+            warnings.AddRange(bestWarnings);
             targetAffixSatisfied = bestAffixOk;
             targetSpecialtySatisfied = bestSpecOk;
             targetQualitySatisfied = bestQualOk;
@@ -1210,8 +1422,8 @@ public static class CraftOptimizer
                 minScoreReq, enforceBiasMajority: hasBiasTarget, out bool qualOk);
             if (candidatePlan == null) continue;
 
-            int actualTier = ActualResolvedTier(candidatePlan, req, forge, effectiveCraftCap, out _);
-            double obj = ScoreObjective(req, forge, kind, candidatePlan, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
+            int actualTier = ActualResolvedTier(candidatePlan, req, forge, effectiveCraftCap, out ItemDefinition? picked);
+            double obj = ScoreObjective(req, forge, kind, candidatePlan, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
             if (qualOk && !bestQualOk)
             {
                 bestObj = obj;
@@ -1360,19 +1572,22 @@ public static class CraftOptimizer
         var outCands = ForgeRules.Candidates(req.Recipe.ForgeClass, ForgeRules.Capped(targetTier, effectiveCraftCap), req.Content.Items, req.Content.CombatModel.Gear ?? GearLinesDefinition.Empty, forge);
         ItemDefinition? outSample = outCands.FirstOrDefault();
         bool outputBearsQuality = outSample == null || ItemQualityRules.Bears(outSample, req.Content.CombatModel.Gear ?? GearLinesDefinition.Empty);
-        bool usePareto = outputBearsQuality && (req.Mode != OptimizeMode.Economy || minScoreReq > int.MinValue);
+        bool usePareto = outputBearsQuality;
 
         // The DP key saturates main counts at the largest main minimum any resolved tier can require
         // (game: forge.MainMinOf(class, tier) inside ForgeRules.PassesGate), so merged states are gate-equivalent.
         int dpMainCap = forge.Gated
             ? forge.MainMinTiersOf(req.Recipe.ForgeClass).Select(t => t.Pieces).Append(forge.MainMinOf(req.Recipe.ForgeClass)).Max()
-            : 0;
+            : cands.Any(c => c.IsMain) ? maxPieces : 0;
+
+        // The crafting tray has one position per base slot, so a recipe with a single base takes a single stack there.
+        bool singleBase = fixedPrefix != null && kind != null && kind.SlotList.Count(s => s.Max == 0 && !s.Tier && !s.AllClasses) == 1;
 
         var dp = new Dictionary<(int Pieces, int TierSum, int Main, int Bias), List<DpState>>();
         var initKey = (basePieces, baseTierSum, Math.Min(dpMainCap, baseMain), Math.Min(biasCap, baseBias));
         dp[initKey] = new List<DpState>
         {
-            new DpState(baseCost, baseScoreBonus, baseMain, baseCounts.Count, baseBias, baseDepletion, baseCounts)
+            new DpState(baseCost, baseScoreBonus, baseMain, baseCounts.Count, baseBias, baseDepletion, null, string.Empty, 0)
         };
 
         foreach (CandItem c in cands)
@@ -1387,21 +1602,24 @@ public static class CraftOptimizer
                 nextDp[kv.Key] = new List<DpState>(kv.Value);
             }
 
-            bool isNewSlot = floor == 0;
+            bool isNewSlot = floor == 0 && fixedPrefix?.ContainsKey(c.Def.Id) != true;
             bool isTargetBias = !string.IsNullOrEmpty(req.TargetStatBias) && c.BiasStat == req.TargetStatBias;
             int candBonus = ScoreBonusPerPiece(c, targetTier, forge);
+            bool isBase = fixedPrefix != null && c.IsMain;
+            int candTier = isBase ? 0 : c.Tier; // tier-free slots do not count toward the average
 
             foreach (var kv in dp)
             {
                 foreach (DpState st in kv.Value)
                 {
                     if (isNewSlot && st.DistinctCount >= maxDistinctSlots) continue;
+                    if (isBase && isNewSlot && singleBase && st.MainCount > 0) continue;
 
                     for (int add = 1; add <= maxAdd; add++)
                     {
                         int np = kv.Key.Pieces + add;
                         if (np > maxPieces) break;
-                        int nt = kv.Key.TierSum + c.Tier * add;
+                        int nt = kv.Key.TierSum + candTier * add;
                         int rawMain = st.MainCount + (c.IsMain ? add : 0);
                         int nm = Math.Min(dpMainCap, rawMain);
                         int rawBias = st.BiasCount + (isTargetBias ? add : 0);
@@ -1418,74 +1636,48 @@ public static class CraftOptimizer
                             nextDp[nk] = frontier;
                         }
 
-                        if (!usePareto)
+                        bool dominated = false;
+                        foreach (DpState e in frontier)
                         {
-                            if (frontier.Count == 0)
+                            if (e.DistinctCount <= nDistinct && (!usePareto || e.ScoreBonus >= nBonus)
+                                && (e.Cost < nc - 1e-6 || (e.Cost <= nc + 1e-6 && e.DepletionPenalty <= nDepletion + 1e-9)))
                             {
-                                var newCounts = new Dictionary<string, int>(st.Counts, StringComparer.Ordinal) { [c.Def.Id] = floor + add };
-                                frontier.Add(new DpState(nc, nBonus, rawMain, nDistinct, rawBias, nDepletion, newCounts));
-                            }
-                            else
-                            {
-                                bool dominated = frontier.Any(e =>
-                                    (e.Cost < nc - 1e-6 || (Math.Abs(e.Cost - nc) <= 1e-6 && e.DepletionPenalty <= nDepletion + 1e-9))
-                                    && e.DistinctCount <= nDistinct);
-                                if (!dominated)
-                                {
-                                    frontier.RemoveAll(e =>
-                                        (nc < e.Cost - 1e-6 || (Math.Abs(nc - e.Cost) <= 1e-6 && nDepletion < e.DepletionPenalty - 1e-9))
-                                        && nDistinct <= e.DistinctCount);
-                                    var newCounts = new Dictionary<string, int>(st.Counts, StringComparer.Ordinal) { [c.Def.Id] = floor + add };
-                                    frontier.Add(new DpState(nc, nBonus, rawMain, nDistinct, rawBias, nDepletion, newCounts));
-                                    if (frontier.Count > 4)
-                                    {
-                                        frontier.Sort((a, b) =>
-                                        {
-                                            int cmp = a.Cost.CompareTo(b.Cost);
-                                            return cmp != 0 ? cmp : a.DepletionPenalty.CompareTo(b.DepletionPenalty);
-                                        });
-                                        frontier.RemoveRange(4, frontier.Count - 4);
-                                    }
-                                }
+                                dominated = true;
+                                break;
                             }
                         }
-                        else
+                        if (dominated) continue;
+
+                        for (int i = frontier.Count - 1; i >= 0; i--)
                         {
-                            bool dominated = frontier.Any(e =>
-                                (e.Cost < nc - 1e-6 || (Math.Abs(e.Cost - nc) <= 1e-6 && e.DepletionPenalty <= nDepletion + 1e-9))
-                                && e.ScoreBonus >= nBonus
-                                && e.DistinctCount <= nDistinct);
-                            if (dominated) continue;
-
-                            frontier.RemoveAll(e =>
-                                (nc < e.Cost - 1e-6 || (Math.Abs(nc - e.Cost) <= 1e-6 && nDepletion < e.DepletionPenalty - 1e-9))
-                                && nBonus >= e.ScoreBonus
-                                && nDistinct <= e.DistinctCount);
-
-                            var newCounts = new Dictionary<string, int>(st.Counts, StringComparer.Ordinal) { [c.Def.Id] = floor + add };
-                            frontier.Add(new DpState(nc, nBonus, rawMain, nDistinct, rawBias, nDepletion, newCounts));
-
-                            if (frontier.Count > MaxParetoPerKey)
+                            DpState e = frontier[i];
+                            if (nDistinct <= e.DistinctCount && (!usePareto || nBonus >= e.ScoreBonus)
+                                && (nc < e.Cost - 1e-6 || (nc <= e.Cost + 1e-6 && nDepletion < e.DepletionPenalty - 1e-9)))
                             {
-                                TrimFrontier(frontier, req.Mode);
+                                frontier.RemoveAt(i);
                             }
                         }
+                        frontier.Add(new DpState(nc, nBonus, rawMain, nDistinct, rawBias, nDepletion, st, c.Def.Id, floor + add));
+                        if (frontier.Count > MaxParetoPerKey) TrimFrontier(frontier, req.Mode);
                     }
                 }
             }
             dp = nextDp;
         }
 
-        bool strictNoUpgrade = req.TargetTier > 0 && targetTier < effectiveCraftCap;
+        bool strictNoUpgrade = req.TargetTier > 0;
 
         IReadOnlyList<(string ItemId, int Quantity)>? bestQualifying = null;
         double bestQualObj = double.NegativeInfinity;
         IReadOnlyList<(string ItemId, int Quantity)>? bestFallback = null;
         double bestFallbackObj = double.NegativeInfinity;
 
-        EvaluateTerminal(requireExactTier: req.Mode == OptimizeMode.Economy || strictNoUpgrade);
+        bool preferExactTier = req.Mode == OptimizeMode.Economy && req.TargetTier <= 0;
+        int toolLimit = req.ToolTierLimit;
 
-        if (bestQualifying == null && bestFallback == null && req.Mode == OptimizeMode.Economy && !strictNoUpgrade)
+        EvaluateTerminal(requireExactTier: preferExactTier || strictNoUpgrade);
+
+        if (bestQualifying == null && bestFallback == null && preferExactTier && !strictNoUpgrade)
         {
             EvaluateTerminal(requireExactTier: false);
         }
@@ -1505,6 +1697,9 @@ public static class CraftOptimizer
         void EvaluateTerminal(bool requireExactTier)
         {
             GearLinesDefinition gearLines = req.Content.CombatModel.Gear ?? GearLinesDefinition.Empty;
+            var productTiers = new Dictionary<int, int>();
+            // Economy scores a single-product tray at most -cost x 1000 plus 2 per quality step, so dearer trays cannot win.
+            bool boundByCost = req.Mode == OptimizeMode.Economy && outputBearsQuality && minScoreReq <= int.MinValue && kind?.YieldsMany != true && kind?.Batch != true;
             foreach (var kv in dp)
             {
                 int p = kv.Key.Pieces;
@@ -1513,15 +1708,20 @@ public static class CraftOptimizer
                 if (fixedPrefix == null)
                 {
                     int avgTier = kv.Key.TierSum / Math.Max(1, p);
-                    if (avgTier < targetTier) continue;
-                    if (requireExactTier && avgTier > targetTier) continue;
+                    if (!productTiers.TryGetValue(avgTier, out int made))
+                    {
+                        productTiers[avgTier] = made = ActualResolvedTier(kv.Value[0].Tray(baseCounts), req, forge, effectiveCraftCap, out _);
+                    }
+                    if (made < targetTier || made > toolLimit) continue;
+                    if (requireExactTier && made > targetTier) continue;
                 }
 
                 foreach (DpState st in kv.Value)
                 {
                     if (enforceBiasMajority && st.BiasCount * 2 <= p) continue;
+                    if (boundByCost && 8.0 - st.Cost * 1000.0 < bestQualObj) continue;
 
-                    var candidateList = st.Counts.Select(x => (x.Key, x.Value)).ToList();
+                    var candidateList = st.Tray(baseCounts);
                     var evalList = fixedPrefix == null ? candidateList : MergeLists(fixedPrefix, candidateList);
 
                     // Game legality: tier-dependent main minimum + wonder minimum (no-op for ungated/slotted forges).
@@ -1529,12 +1729,16 @@ public static class CraftOptimizer
 
                     if (kind != null && kind.SlotList.Count > 0)
                     {
-                        var (reqMin, reqMax) = ForgeRules.BandFor(forge, req.Recipe.ForgeClass, evalList, req.Content.Items);
+                        if (!ForgeRules.Fit(kind, evalList, req.Content.Items).Ok) continue;
+                        var (reqMin, reqMax) = PieceLimits(forge, req.Recipe.ForgeClass, evalList, req.Content.Items);
                         int evalPieces = ForgeRules.Pieces(evalList);
                         if (evalPieces < reqMin || evalPieces > reqMax) continue;
+                        if (req.Frugal && evalPieces > Math.Max(reqMin, evalPieces - p + minPieces)) continue;
+                        if (PlaceableOrder(kind, evalList, req.MaxDistinctSlots, req.Content.Items) == null) continue;
                     }
 
                     int actualTier = ActualResolvedTier(evalList, req, forge, effectiveCraftCap, out ItemDefinition? picked);
+                    if (actualTier <= 0 || actualTier > toolLimit) continue;
                     if (fixedPrefix != null && !(kind?.FixedTier ?? false))
                     {
                         if (actualTier < targetTier) continue;
@@ -1545,7 +1749,7 @@ public static class CraftOptimizer
                     bool qualPass = !bears || minScoreReq <= int.MinValue ||
                         ForgeRules.Score(evalList, actualTier, craftTier, aptitude, req.Content.Items, forge, req.Recipe.ForgeClass, affinity, aid).Total >= minScoreReq;
 
-                    double obj = ScoreObjective(req, forge, kind, evalList, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
+                    double obj = ScoreObjective(req, forge, kind, evalList, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
                     // Secondary tie-breaker on lower depletion penalty (tiny weight so it never overrides real cost/quality)
                     double objWithSurplus = obj - st.DepletionPenalty * 1e-4;
 
@@ -1570,6 +1774,33 @@ public static class CraftOptimizer
         }
     }
 
+    /// <summary>Piece limits as the game enforces them when a craft starts (tray band plus potency extras).</summary>
+    public static (int Min, int Max) PieceLimits(
+        ForgeModelDefinition forge,
+        string classId,
+        IReadOnlyList<(string ItemId, int Quantity)> placed,
+        ItemCatalogDefinition items)
+    {
+        var (min, max) = ForgeRules.BandFor(forge, classId, placed, items);
+        return (min, max + forge.CapOf(classId) - forge.BandOf(classId).Max);
+    }
+
+    /// <summary>
+    /// The tray in an order the crafting screen can place position by position, or null when some stack has no position.
+    /// The screen gives each slot role one position and hands the spare ones to the filling slot.
+    /// </summary>
+    public static IReadOnlyList<(string ItemId, int Quantity)>? PlaceableOrder(
+        ForgeKindDefinition? kind, IReadOnlyList<(string ItemId, int Quantity)> tray, int capacity, ItemCatalogDefinition items)
+    {
+        if (kind == null || kind.SlotList.Count == 0) return tray;
+        var roles = ForgeRules.TrayRoles(kind, capacity);
+        bool Lands(IReadOnlyList<(string ItemId, int Quantity)> order) =>
+            ForgeRules.ArrangeTray(roles, order, items).Count(x => x.HasValue) == order.Count;
+        if (Lands(tray)) return tray;
+        var strictFirst = tray.OrderBy(x => items.Find(x.ItemId) is ItemDefinition d ? roles.Count(r => r?.Accepts(d) ?? true) : 0).ToList();
+        return Lands(strictFirst) ? strictFirst : null;
+    }
+
     private static int ActualResolvedTier(
         IReadOnlyList<(string ItemId, int Quantity)> inputs,
         OptimizationRequest req,
@@ -1578,14 +1809,10 @@ public static class CraftOptimizer
         out ItemDefinition? picked)
     {
         IContentCatalog content = req.Content;
-        GearLinesDefinition gearLines = content.CombatModel.Gear ?? GearLinesDefinition.Empty;
         int rawTier = ForgeRules.TierOf(inputs, content.Items, forge, req.Recipe.ForgeClass);
         int cappedTier = ForgeRules.Capped(rawTier, effectiveCraftCap);
-        IReadOnlyList<ItemDefinition> candidates = ForgeRules.Candidates(req.Recipe.ForgeClass, cappedTier, content.Items, gearLines, forge);
-        picked = (!string.IsNullOrEmpty(req.PreferredOutputId)
-            ? candidates.FirstOrDefault(c => c.Id == req.PreferredOutputId)
-            : null) ?? candidates.FirstOrDefault();
-        return picked?.Tier ?? cappedTier;
+        picked = req.MarketContext!.ProductOf(forge, req.Recipe.ForgeClass, cappedTier, req.PreferredOutputId, req.Reader);
+        return picked?.Tier ?? 0; // no product or no book: the game wastes or refuses the tray
     }
 
     private static int ScoreBonusPerPiece(CandItem c, int targetTier, ForgeModelDefinition forge)
@@ -1617,7 +1844,11 @@ public static class CraftOptimizer
 
         if (frontier.Count > MaxParetoPerKey)
         {
-            frontier.RemoveRange(MaxParetoPerKey, frontier.Count - MaxParetoPerKey);
+            // Half by the mode's own trade-off, half spread across the score range so steep quality steps stay reachable.
+            const int byTradeOff = MaxParetoPerKey / 2;
+            var rest = frontier.Skip(byTradeOff).OrderBy(s => s.ScoreBonus).ThenBy(s => s.Cost).ToList();
+            frontier.RemoveRange(byTradeOff, frontier.Count - byTradeOff);
+            for (int i = 0; i < MaxParetoPerKey - byTradeOff; i++) frontier.Add(rest[i * (rest.Count - 1) / (MaxParetoPerKey - byTradeOff - 1)]);
             if (!frontier.Contains(cheapest)) frontier[^1] = cheapest;
             if (MaxParetoPerKey >= 2 && !frontier.Contains(fewestSlots)) frontier[^2] = fewestSlots;
             if (MaxParetoPerKey >= 3 && !frontier.Contains(highestBonus)) frontier[^3] = highestBonus;
@@ -1660,11 +1891,28 @@ public static class CraftOptimizer
         return threshold + half;
     }
 
+    /// <summary>The value the solver maximizes for a complete tray under the request's mode.</summary>
+    public static double ObjectiveOf(OptimizationRequest req, OptimizationPlan plan)
+    {
+        IContentCatalog content = req.Content;
+        ForgeModelDefinition forge = content.CraftModel.ForgeOf(req.Recipe.CraftDiscipline) ?? content.CraftModel.ForgeRules;
+        int craftTier = req.CraftTier > 0 ? req.CraftTier : req.Owner.TierOf(req.Recipe.CraftDiscipline);
+        var owned = req.Owner.Items.Where(s => s.Quantity > 0 && ItemOperations.CountsById(s))
+            .GroupBy(s => s.ItemId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Sum(s => s.Quantity), StringComparer.Ordinal);
+        int aptitude = req.Aptitude > 0 ? req.Aptitude : req.Owner.Profile.CraftAptitudes.GetValueOrDefault(req.Recipe.CraftDiscipline);
+        return ScoreObjective(req, forge, forge.KindOf(req.Recipe.ForgeClass), plan.Inputs,
+            plan.OutputItemId is { } made ? content.Items.Find(made) : null, plan.ResolvedTier, craftTier,
+            Math.Max(plan.ResolvedTier, 1), aptitude, plan.Score?.Affinity ?? 0, plan.Score?.Aid ?? 0, plan.HasCraftInsightPromotion,
+            owned, req.MarketContext ?? new MarketValuationContext(req.World, content));
+    }
+
     private static double ScoreObjective(
         OptimizationRequest req,
         ForgeModelDefinition forge,
         ForgeKindDefinition? kind,
         IReadOnlyList<(string ItemId, int Quantity)> inputs,
+        ItemDefinition? picked,
         int resolvedTier,
         int craftTier,
         int effectiveCraftCap,
@@ -1683,11 +1931,6 @@ public static class CraftOptimizer
         double effCost = MaterialValuer.TotalEffectiveCost(inputs, ownedMap, content, specId, market, req.Mode);
         int pieces = ForgeRules.Pieces(inputs);
 
-        IReadOnlyList<ItemDefinition> candidates = ForgeRules.Candidates(req.Recipe.ForgeClass, ForgeRules.Capped(resolvedTier, effectiveCraftCap), content.Items, gearLines, forge);
-        ItemDefinition? picked = (!string.IsNullOrEmpty(req.PreferredOutputId)
-            ? candidates.FirstOrDefault(c => c.Id == req.PreferredOutputId)
-            : null) ?? candidates.FirstOrDefault();
-
         bool bears = picked != null && ItemQualityRules.Bears(picked, gearLines);
         int units = Math.Max(
             ForgeUnits(kind, inputs, content.Items),
@@ -1705,8 +1948,7 @@ public static class CraftOptimizer
         }
 
         ForgeScore score = ForgeRules.Score(inputs, resolvedTier, craftTier, aptitude, content.Items, forge, req.Recipe.ForgeClass, affinity, aid);
-        bool isGearLike = picked != null && picked.Category is not ("pill" or "talisman");
-        ComputeQualityStats(forge, content.ItemQuality, score.Total, insightPromo, out _, out double wastePct, out double topPct, out double expQual, out double expPriceMult, isGearLike);
+        var (wastePct, topPct, expQual, unitSale) = market.OutcomeOf(forge, picked!, score.Total, insightPromo);
 
         int potency = forge.PotencyOf(req.Recipe.ForgeClass, pieces);
         int topBand = forge.QualityBands.Count >= 4 ? forge.QualityBands[3] : 90;
@@ -1716,7 +1958,7 @@ public static class CraftOptimizer
 
         double successProb = Math.Max(0.05, 1.0 - wastePct / 100.0);
         double expectedSuccessUnits = Math.Max(0.05, units * successProb);
-        double expectedSale = EstimateExpectedSaleStones(picked, content, score.Total, insightPromo, units, forge);
+        double expectedSale = unitSale * units;
 
         if (req.Mode == OptimizeMode.Profit)
         {
@@ -1767,10 +2009,7 @@ public static class CraftOptimizer
         int rawTier = ForgeRules.TierOf(inputs, content.Items, forge, req.Recipe.ForgeClass);
         int cappedTier = ForgeRules.Capped(rawTier, effectiveCraftCap);
         GearLinesDefinition gearLines = content.CombatModel.Gear ?? GearLinesDefinition.Empty;
-        IReadOnlyList<ItemDefinition> candidates = ForgeRules.Candidates(req.Recipe.ForgeClass, cappedTier, content.Items, gearLines, forge);
-        ItemDefinition? picked = (!string.IsNullOrEmpty(req.PreferredOutputId)
-            ? candidates.FirstOrDefault(c => c.Id == req.PreferredOutputId)
-            : null) ?? candidates.FirstOrDefault();
+        ItemDefinition? picked = market.ProductOf(forge, req.Recipe.ForgeClass, cappedTier, req.PreferredOutputId, req.Reader);
 
         int resolvedTier = picked?.Tier ?? cappedTier;
         bool bears = picked != null && ItemQualityRules.Bears(picked, gearLines);
@@ -1927,16 +2166,17 @@ public static class CraftOptimizer
         int effectiveCraftCap,
         IReadOnlyList<CandItem> cands)
     {
+        effectiveCraftCap = Math.Min(effectiveCraftCap, req.ToolTierLimit);
         if (req.TargetTier > 0)
         {
-            return Math.Min(req.TargetTier, effectiveCraftCap);
+            return ProductTier(req, forge, Math.Min(req.TargetTier, effectiveCraftCap));
         }
         if (!string.IsNullOrEmpty(req.PreferredOutputId))
         {
             ItemDefinition? pref = req.Content.Items.Find(req.PreferredOutputId);
             if (pref != null && pref.Tier > 0)
             {
-                return Math.Min(pref.Tier, effectiveCraftCap);
+                return ProductTier(req, forge, Math.Min(pref.Tier, effectiveCraftCap));
             }
         }
         if (kind?.FixedTier == true)
@@ -1944,7 +2184,22 @@ public static class CraftOptimizer
             return 1;
         }
         int lowest = cands.Where(c => c.Available > 0).Select(c => c.Tier).DefaultIfEmpty(1).Min();
-        return Math.Clamp(lowest, 1, effectiveCraftCap);
+        return ProductTier(req, forge, Math.Clamp(lowest, 1, effectiveCraftCap));
+    }
+
+    /// <summary>
+    /// Many classes exist only at some tiers; the game makes the highest one at or below the tray tier.
+    /// Below the lowest one it makes nothing, so aim for that one instead.
+    /// </summary>
+    private static int ProductTier(OptimizationRequest req, ForgeModelDefinition forge, int tier)
+    {
+        int MadeAt(int t) => req.MarketContext!.ProductOf(forge, req.Recipe.ForgeClass, t, req.PreferredOutputId, req.Reader)?.Tier ?? 0;
+        int made = MadeAt(tier);
+        if (made > 0) return made;
+        GearLinesDefinition gearLines = req.Content.CombatModel.Gear ?? GearLinesDefinition.Empty;
+        return ForgeRules.Members(req.Recipe.ForgeClass, req.Content.Items, gearLines, forge)
+            .Where(ForgeRules.Forgeable).Select(d => d.Tier).Where(t => t > tier).Distinct().Order()
+            .Select(MadeAt).Where(t => t > 0).DefaultIfEmpty(tier).First();
     }
 
     private static List<CandItem> BuildCandidates(

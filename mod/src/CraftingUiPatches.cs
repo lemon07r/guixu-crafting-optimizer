@@ -364,8 +364,9 @@ internal static class CraftingUiPatches
         catch (Exception ex)
         {
             Console.WriteLine("GUIXU_CRAFTING_OPT_TOPUP_ERR: " + ex.Message);
+            __result = placed;
+            return false;
         }
-        return true;
     }
 
     private static void AfterRefineAutoMaterials(
@@ -437,7 +438,8 @@ internal static class CraftingUiPatches
 
             UpdateFrugalTooltip(frugalBar);
 
-            Control? trayHost = frugalBar.GetParent() as Control;
+            // The toggle bar moves between two rows as the window resizes; the header column holds both.
+            Control? trayHost = PatchUtil.FindByName<VBoxContainer>(__instance, "RoomAlchemyHeader");
             if (trayHost == null || !GodotObject.IsInstanceValid(trayHost)) return;
 
             ScreenContext ctx = RoomContextRef(__instance);
@@ -452,23 +454,15 @@ internal static class CraftingUiPatches
                 {
                     Name = "CraftOptAlchemyBar",
                     Alignment = FlowContainer.AlignmentMode.Center,
-                    GrowVertical = Control.GrowDirection.Begin,
+                    SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
                     MouseFilter = Control.MouseFilterEnum.Ignore
                 };
                 optBar.AddThemeConstantOverride("h_separation", 4);
                 optBar.AddThemeConstantOverride("v_separation", 4);
                 trayHost.AddChild(optBar);
-                optBar.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect, Control.LayoutPresetMode.Minsize);
+                trayHost.MoveChild(optBar, 0);
             }
 
-            float left = Math.Clamp(frugalBar.AnchorLeft - 0.074f, 0.05f, 0.45f);
-            float right = Math.Clamp(1f - left, 0.55f, 0.95f);
-            float bottom = Math.Max(0.08f, frugalBar.AnchorTop - 0.006f);
-            float top = Math.Max(0.04f, bottom - 0.036f);
-            optBar.AnchorLeft = left;
-            optBar.AnchorRight = right;
-            optBar.AnchorTop = top;
-            optBar.AnchorBottom = bottom;
             optBar.Visible = showForgeBar;
 
             // Direct compact mode chips
@@ -566,7 +560,7 @@ internal static class CraftingUiPatches
             PatchUtil.SetTooltip(tierBtn, UiTextHelper.L("目标品阶", "Target Grade"),
                 UiTextHelper.L("切换目标成品品阶（自动或一～五品）", "Cycle target output grade"));
 
-            prevBtn.Text = UiTextHelper.L("预览", "Preview");
+            if (string.IsNullOrEmpty(prevBtn.Text) || !ModConfig.Current.ShowPreviews) prevBtn.Text = UiTextHelper.L("预览", "Preview");
             planBtn.Text = UiTextHelper.L("筹算", "Plan");
             srcBtn.Text = ShoppingBasket.Count > 0
                 ? UiTextHelper.L($"寻材({ShoppingBasket.Count})", $"Source({ShoppingBasket.Count})")
@@ -578,6 +572,7 @@ internal static class CraftingUiPatches
                 UiTextHelper.L("查看缺料坊市、传送/路程、采集点与采购清单", "View shops, travel/teleport, gather sites & shopping list"));
             PatchUtil.SetTooltip(cfgBtn, UiTextHelper.L("炼制筹算设置", "Optimizer Settings"),
                 UiTextHelper.L($"打开设置、成色目标与珍材保护 ({CraftingOptimizerMod.MainHotkeyLabel})", $"Open settings, quality target & material protection ({CraftingOptimizerMod.MainHotkeyLabel})"));
+            AfterBuildAlchemyFooter(__instance, world);
         }
         catch (Exception ex)
         {
@@ -585,6 +580,9 @@ internal static class CraftingUiPatches
         }
     }
 
+    private static (ulong Frame, string Key, string Tip, string Pill) _alchemyPreview;
+
+    // Runs from the tray and the footer: the game rebuilds the footer only when the tray's contents change.
     private static void AfterBuildAlchemyFooter(BuildingRoomScene __instance, WorldSnapshot world)
     {
         if (!ModConfig.Current.Enabled || !ModConfig.Current.ShowPreviews || RoomContextRef == null || RoomRecipeRef == null) return;
@@ -599,24 +597,32 @@ internal static class CraftingUiPatches
             if (recipe == null || !recipe.IsForge) return;
 
             var placed = GetAlchemyPlaced(__instance);
-            WorldCharacter pool = (RoomMaterialPool?.Invoke(__instance, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
-            int toolTier = RoomToolRef?.Invoke(__instance)?.Tier ?? 0;
-            bool commissioned = RoomCommissionedRef?.Invoke(__instance) ?? false;
+            ulong frame = Engine.GetProcessFrames();
+            string key = recipe.Id + "|" + string.Join(",", placed.Select(p => p.ItemId + ":" + p.Quantity));
+            if (_alchemyPreview.Frame != frame || _alchemyPreview.Key != key)
+            {
+                WorldCharacter pool = (RoomMaterialPool?.Invoke(__instance, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
+                int toolTier = RoomToolRef?.Invoke(__instance)?.Tier ?? 0;
+                bool commissioned = RoomCommissionedRef?.Invoke(__instance) ?? false;
 
-            var req = BuildCraftContext(world, pool, ctx.Content, recipe, placed, GetRoomSlots(__instance, ctx.Content, isAlchemy: true), EffectiveMode,
-                ActiveState.TargetTierOverride, toolTier, commissioned, null, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
-            OptimizationPlan plan = CraftOptimizer.Optimize(req);
-            OptimizationPlan placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
+                var req = BuildCraftContext(world, pool, ctx.Content, recipe, placed, GetRoomSlots(__instance, ctx.Content, isAlchemy: true), EffectiveMode,
+                    ActiveState.TargetTierOverride, toolTier, commissioned, null, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
+                OptimizationPlan plan = CraftOptimizer.Optimize(req);
+                OptimizationPlan placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
 
-            ForgeModelDefinition forge = ctx.Content.CraftModel.ForgeOf(recipe.CraftDiscipline) ?? ctx.Content.CraftModel.ForgeRules;
-            string tip = CraftPreviewBuilder.BuildTooltip(plan, EffectiveMode, ctx.Content, forge, recipe, req, placedPlan);
+                ForgeModelDefinition forge = ctx.Content.CraftModel.ForgeOf(recipe.CraftDiscipline) ?? ctx.Content.CraftModel.ForgeRules;
+                _alchemyPreview = (frame, key,
+                    CraftPreviewBuilder.BuildTooltip(plan, EffectiveMode, ctx.Content, forge, recipe, req, placedPlan),
+                    CraftPreviewBuilder.BuildPillText(placed.Count > 0 && placedPlan.CanCraft ? placedPlan : plan, EffectiveMode, ctx.Content));
+            }
+            string tip = _alchemyPreview.Tip;
             Control? press = PatchUtil.FindByName<Control>(actionPanel, "RoomAlchemyPress") ?? actionPanel;
             PatchUtil.SetTooltip(press, UiTextHelper.L("炼制筹算预测", "Crafting Optimizer Preview"), tip);
 
             Button? prevBtn = PatchUtil.FindByName<Button>(__instance, "CraftOptPreviewBtn");
             if (prevBtn != null)
             {
-                prevBtn.Text = CraftPreviewBuilder.BuildPillText(placed.Count > 0 && placedPlan.CanCraft ? placedPlan : plan, EffectiveMode, ctx.Content);
+                prevBtn.Text = _alchemyPreview.Pill;
                 PatchUtil.SetTooltip(prevBtn, UiTextHelper.L("炼制结果预览", "Crafting Outcome Preview"), tip);
             }
         }
@@ -629,9 +635,9 @@ internal static class CraftingUiPatches
         _activeRoom = __instance;
         try
         {
-            VBoxContainer? ws = PatchUtil.FindByName<VBoxContainer>(__instance, "RoomCraftWorkspace");
-            HBoxContainer? topMiddle = ws != null ? PatchUtil.FindByName<HBoxContainer>(ws, "RoomForgeTopMiddle") : null;
-            if (ws == null || topMiddle == null) return;
+            Control? ws = PatchUtil.FindByName<Control>(__instance, "RoomCraftWorkspace");
+            VBoxContainer? column = ws as VBoxContainer ?? ws?.GetChildren().OfType<VBoxContainer>().FirstOrDefault();
+            if (ws == null || column == null) return;
 
             UpdateFrugalTooltip(ws);
 
@@ -651,7 +657,7 @@ internal static class CraftingUiPatches
             int toolTier = RoomToolRef?.Invoke(__instance)?.Tier ?? 0;
             bool commissioned = RoomCommissionedRef?.Invoke(__instance) ?? false;
 
-            if (PatchUtil.FindByName<Control>(topMiddle, "CraftOptForgeFlow") != null) return;
+            if (PatchUtil.FindByName<Control>(column, "CraftOptForgeFlow") != null) return;
             var flow = new HFlowContainer
             {
                 Name = "CraftOptForgeFlow",
@@ -661,7 +667,8 @@ internal static class CraftingUiPatches
             };
             flow.AddThemeConstantOverride("h_separation", 4);
             flow.AddThemeConstantOverride("v_separation", 4);
-            topMiddle.AddChild(flow);
+            column.AddChild(flow);
+            column.MoveChild(flow, 0);
 
             // Direct mode selector chips
             foreach (OptimizeMode m in new[] { OptimizeMode.Economy, OptimizeMode.Balanced, OptimizeMode.Quality, OptimizeMode.Profit })
@@ -864,7 +871,7 @@ internal static class CraftingUiPatches
         if (!ModConfig.Current.Enabled || RoomContextRef == null) return;
         try
         {
-            VBoxContainer? ws = PatchUtil.FindByName<VBoxContainer>(__instance, "RoomRefineWorkspace");
+            Control? ws = PatchUtil.FindByName<Control>(__instance, "RoomRefineWorkspace");
             Button? fillBtn = ws != null ? PatchUtil.FindByName<Button>(ws, "RoomRefineFill") : null;
             if (ws == null || fillBtn == null || fillBtn.GetParent() is not HBoxContainer topBar) return;
             if (PatchUtil.FindByName<Button>(topBar, "CraftOptRefineSourceBtn") != null) return;
@@ -915,7 +922,7 @@ internal static class CraftingUiPatches
         if (!ModConfig.Current.Enabled || RoomContextRef == null || equipment == null || EngravingRules.PatternLocked(equipment)) return;
         try
         {
-            VBoxContainer? ws = PatchUtil.FindByName<VBoxContainer>(__instance, "RoomEngravingWorkspace");
+            Control? ws = PatchUtil.FindByName<Control>(__instance, "RoomEngravingWorkspace");
             Button? grindBtn = ws != null ? PatchUtil.FindByName<Button>(ws, "RoomEngraveGrind") : null;
             if (ws == null || grindBtn == null || grindBtn.GetParent() is not HBoxContainer topBar) return;
             if (PatchUtil.FindByName<Button>(topBar, "CraftOptEngraveSourceBtn") != null) return;
@@ -1064,7 +1071,7 @@ internal static class CraftingUiPatches
         int slots,
         bool isAlchemy)
     {
-        int toolTier = RoomToolRef?.Invoke(room)?.Tier ?? 1;
+        int toolTier = RoomToolRef?.Invoke(room)?.Tier ?? 0;
         bool commissioned = RoomCommissionedRef?.Invoke(room) ?? false;
         string? prefPick = RoomForgePickRef?.Invoke(room);
 
@@ -1131,6 +1138,11 @@ internal static class CraftingUiPatches
         var req = BuildCraftContext(world, pool, content, recipe, placed, slots, EffectiveMode,
             ActiveState.TargetTierOverride, toolTier, commissioned, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: false);
         var plan = CraftOptimizer.Optimize(req);
+        // A tray that blocks the target is not a shortage: ask what the recipe itself lacks.
+        if (!plan.CanCraft && placed.Count > 0)
+        {
+            plan = CraftOptimizer.Optimize(req with { Placed = Array.Empty<(string, int)>() });
+        }
 
         var extra = new List<string>();
         if (plan.Missing.Count == 0 && placed.Count > 0)

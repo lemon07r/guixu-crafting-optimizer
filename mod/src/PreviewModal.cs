@@ -1,4 +1,6 @@
 using System;
+using Xgame.Application.Crafting;
+using Xgame.Domain.Content;
 using System.Collections.Generic;
 using System.Linq;
 using Godot;
@@ -175,6 +177,20 @@ internal static class PreviewModal
                 UiType.Apply(lbl, UiType.Tier.Body);
                 lbl.AddThemeColorOverride("font_color", kv.Key == -1 ? InkSkin.Rooms.Warning : kv.Key >= 3 ? InkSkin.Rooms.Positive : InkSkin.Rooms.Text);
                 oddsFlow.AddChild(lbl);
+            }
+
+            if (rich.Score != null && baseReq.Recipe.CraftDiscipline == "炼丹" && !baseReq.Commissioned && !UiPreferences.SkipPillFire && !UiPreferences.SkipCraftShows)
+            {
+                ForgeModelDefinition forge = baseReq.Content.CraftModel.ForgeOf("炼丹") ?? baseReq.Content.CraftModel.ForgeRules;
+                string At(int points)
+                {
+                    int quality = ForgeRules.QualityOf(rich.Score!.Total + points, forge);
+                    if (rich.HasCraftInsightPromotion && quality is >= 1 and < 4) quality++;
+                    return UiTextHelper.QualityName(baseReq.Content, quality);
+                }
+                AddKvRow(UiTextHelper.L("亲手控火", "Fire Control"), UiTextHelper.L(
+                    $"控完全程则不掷随机，改加手法分 −{PillFireRules.Cap}～+{PillFireRules.Cap}：0 分{At(0)}，满分{At(PillFireRules.Cap)}",
+                    $"Finishing it replaces the roll with −{PillFireRules.Cap} to +{PillFireRules.Cap} from your aim: {At(0)} at 0, {At(PillFireRules.Cap)} at full"));
             }
 
             if (rich.RandomLineOdds.Count > 0)
