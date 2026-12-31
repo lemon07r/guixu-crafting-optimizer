@@ -1,8 +1,8 @@
-# Crafting Optimizer & Material Planner / 炼制筹算 — Smart Fill, Recipe Planning, Previews & Sourcing (V1.1.1)
+# 炼丹炼器一键配料、配方预览与材料查询｜炼制筹算 / Crafting Optimizer: Auto-Fill & Material Finder (V1.1.1)
 
 Non-cheating crafting quality-of-life and planning mod for **Guixu: Mortal Realm** (V1.1.1), supporting **Alchemy (炼丹)**, **Artificing (炼器)**, **Talismans (符箓)**, **Arrays (阵法)**, **Gear Refining (重炼)**, **Engraving (刻纹)**, and **Cave Facility Upgrades (洞府升级)**.
 
-## Features (v2.1.5)
+## Features (v2.1.6)
 
 - **4 Direct Optimization Modes (+ Vanilla), Orthogonal to Save Mats:**
   - **Economy (省料):** Minimum market-aware cost for the exact target grade (exploits mixed-grade combinations like G4+G1 for G2 whenever game rules allow, jointly solves multi-`tier=true` slots for Talismans/Meals, and handles Batch/0-fill-slot recipes).
@@ -37,5 +37,5 @@ GAME_DIR="$HOME/.local/share/Steam/steamapps/common/GuixuMortalRealm"
 
 ## Companion Mods
 
-- [Smarter Combat AI & QoL / 智能战斗AI与便捷功能](https://steamcommunity.com/sharedfiles/filedetails/?id=3850344539)
-- [Clear Choices / 明示抉择 — Outcome & Mechanic Previews](https://steamcommunity.com/sharedfiles/filedetails/?id=3852208722)
+- [自动战斗AI与隐藏宝箱常显 / Smarter Combat AI & QoL (F8)](https://steamcommunity.com/sharedfiles/filedetails/?id=3850344539)
+- [奇遇选项效果预览｜明示抉择 / Clear Choices (F7)](https://steamcommunity.com/sharedfiles/filedetails/?id=3852208722)

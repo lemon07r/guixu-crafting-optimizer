@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.1.6 (game 1.1.1)
+
+- **Discoverable Titles**: Renamed the mod to `炼丹炼器一键配料、配方预览与材料查询｜炼制筹算 / Crafting Optimizer: Auto-Fill & Material Finder` (Chinese first) and rewrote the Workshop intro to lead with concrete features and the `F6` / `F9` hotkeys. No gameplay changes.
+
 ## v2.1.5 (game 1.1.1)
 
 - **v1.1.1 Tier-Dependent Main-Material Gates**: `CraftOptimizer` now applies the game's `ForgeRules.PassesGate` (main minimum `forge.MainMinOf(classId, tier)` at the resolved input tier, plus wonder minimum) to every DP terminal, and the DP main-count key saturates at the largest per-tier minimum so state merging stays optimal. Supports v1.1.1's lowered minimums: T4/T5 `armor`/`helm`/`shield`/`circlet` = 1 (base 3), T5 `material_bag` = 2 (base 6), T5 `battle_mountain` array = 1 (base 3). Mixed-tier inputs are gated by the tier they resolve to (e.g. 1 T5 main + T5/T3 fillers averaging T4 is legal; the same stock resolving to T3 still needs 3 mains). Removed the redundant `minMain` solver parameters and duplicate post-DP gate check.
