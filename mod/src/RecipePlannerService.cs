@@ -68,9 +68,11 @@ public static class RecipePlannerService
         int minQualityTarget = 0,
         int minQualityChancePct = 100,
         int toolTier = 1,
-        bool commissioned = false,
+        CommissionTerms? commission = null,
         string? preferredOutputId = null)
     {
+        bool commissioned = commission != null;
+        toolTier = commission?.ToolTier ?? toolTier;
         batchCount = Math.Clamp(batchCount, 1, 99);
         ForgeModelDefinition forge = content.CraftModel.ForgeOf(recipe.CraftDiscipline) ?? content.CraftModel.ForgeRules;
         ForgeKindDefinition? kind = forge.KindOf(recipe.ForgeClass);
@@ -169,14 +171,14 @@ public static class RecipePlannerService
                 $"Current {recipe.CraftDiscipline} Tier {playerCraftTier} < target Tier {targetTier} (will cap unless commissioned)."));
         }
         bool bookMissing = !commissioned && RecipeBooks.IsPlayer(player) && new CraftingService(content).RecipeCapOf(player, recipe) == 0;
-        int toolLimit = commissioned || toolTier <= 0
+        int toolLimit = commission != null ? commission.MaxTier : toolTier <= 0
             ? int.MaxValue
             : CraftingService.ToolReach(player, toolTier, recipe.CraftDiscipline, content) + 1;
         if (targetTier > toolLimit)
         {
             globalUnmet.Add(UiTextHelper.L(
-                $"当前工具最多做到 {toolLimit} 品，做 {targetTier} 品需换更高阶工具。",
-                $"Current tool reaches Tier {toolLimit} at most; Tier {targetTier} needs a better tool."));
+                commission != null ? CraftOptimizer.CommissionLimitNote(toolLimit) : $"当前工具最多做到 {toolLimit} 品，做 {targetTier} 品需换更高阶工具。",
+                commission != null ? CraftOptimizer.CommissionLimitNote(toolLimit) : $"Current tool reaches Tier {toolLimit} at most; Tier {targetTier} needs a better tool."));
         }
 
         OptimizationRequest MakeReq(OptimizeMode mode, bool frugal = false, string? specOverride = null, WorldCharacter? ownerOverride = null) => new(
@@ -188,7 +190,7 @@ public static class RecipePlannerService
             MaxDistinctSlots: maxDistinctSlots,
             Mode: mode,
             TargetTier: targetTier,
-            ToolTier: Math.Max(toolTier, scope == PlannerScope.TheoreticalAll ? Math.Max(1, targetTier) : toolTier),
+            ToolTier: Math.Max(toolTier, scope == PlannerScope.TheoreticalAll && !commissioned ? Math.Max(1, targetTier) : toolTier),
             CraftTier: evalCraftTier,
             AffinityScore: CraftAffinityRules.QualityPoints(player, content.CraftModel, recipe.CraftDiscipline),
             AidScore: CraftAffinityRules.AidQualityPoints(player, content.Items, content.Effects, content.Engravings, content.CultivationMethods, content.CombatMethods, recipe.CraftDiscipline),
@@ -204,7 +206,7 @@ public static class RecipePlannerService
             StrictTargets: false,
             AllowOptionalWondersOverride: mode == OptimizeMode.Quality && ModConfig.Current.AllowOptionalWondersInQuality,
             IgnoreProtection: scope == PlannerScope.TheoreticalAll,
-            MarketContext: marketCtx);
+            MarketContext: marketCtx) { Commission = commission };
 
         var entries = new List<PlannedRecipeEntry>();
         var seenSignatures = new HashSet<string>(StringComparer.Ordinal);

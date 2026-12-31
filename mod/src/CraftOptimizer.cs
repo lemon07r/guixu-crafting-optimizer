@@ -57,13 +57,59 @@ public sealed record OptimizationRequest(
     bool IgnoreProtection = false,
     MarketValuationContext? MarketContext = null)
 {
+    /// <summary>The workshop's own terms when it does the work; null when the player crafts.</summary>
+    public CommissionTerms? Commission { get; init; }
+
+    /// <summary>Pieces allowed above the minimum when Frugal cannot reach the tier with the minimum.</summary>
+    internal int FrugalExtra { get; init; }
+
     /// <summary>Highest output tier the selected tool can start; int.MaxValue when unlimited or unknown.</summary>
-    public int ToolTierLimit => Commissioned || ToolTier <= 0
+    public int ToolTierLimit => Commission != null ? Commission.MaxTier
+        : Commissioned || ToolTier <= 0
         ? int.MaxValue
         : CraftingService.ToolReach(Owner, ToolTier, Recipe.CraftDiscipline, Content) + 1;
 
     /// <summary>The player whose recipe books limit the product; null when books do not apply.</summary>
     internal WorldCharacter? Reader { get; init; }
+
+    /// <summary>Skill tier of whoever makes the item. A hired hand counts as at least the item's tier.</summary>
+    internal int HandTier(int itemTier) => Commission != null
+        ? Math.Max(itemTier, Commission.Maker?.TierOf(Recipe.CraftDiscipline) ?? 0)
+        : CraftTier > 0 ? CraftTier : Owner.TierOf(Recipe.CraftDiscipline);
+
+    internal (int Aptitude, int Affinity, int Aid) Hand()
+    {
+        string discipline = Recipe.CraftDiscipline;
+        if (Commission != null)
+        {
+            if (Commission.Maker is not { } maker) return (10, 0, 0);
+            var (makerAffinity, makerAid) = CraftHandPoints.Of(maker, Content, discipline);
+            return (maker.Profile.CraftAptitudes.GetValueOrDefault(discipline), makerAffinity, makerAid);
+        }
+        var (affinity, aid) = CraftHandPoints.Of(Owner, Content, discipline);
+        return (Aptitude > 0 ? Aptitude : Owner.Profile.CraftAptitudes.GetValueOrDefault(discipline),
+            AffinityScore > 0 ? AffinityScore : affinity, AidScore > 0 ? AidScore : aid);
+    }
+
+    internal int CommissionFee(int itemTier) =>
+        Commission == null ? 0 : Content.CraftModel.Commissioning.FeeFor(Math.Max(1, itemTier)) ?? 0;
+}
+
+/// <summary>What a workshop offers when it crafts for the player (CraftingService.EvaluateCommissionCapability).</summary>
+public sealed record CommissionTerms(int ToolTier, int MaxTier, WorldCharacter? Maker)
+{
+    public static CommissionTerms At(WorldSnapshot world, IContentCatalog content, LocationSlotDefinition facility, CraftingRecipeDefinition recipe)
+    {
+        var service = new CraftingService(content);
+        int toolTier = service.CommissionTool(world, world.PlayerCharacter, facility, recipe)?.Tier ?? 0;
+        bool needsTool = recipe.ToolItemIds is not { Count: 0 };
+        return new CommissionTerms(toolTier, MaxTierFor(content, needsTool ? toolTier : int.MaxValue),
+            world.PersonById(service.CommissionHandAt(world, facility.Id)?.PersonId ?? ""));
+    }
+
+    /// <summary>Highest tier with a listed fee that the tool can reach; 0 when the workshop cannot take the job.</summary>
+    public static int MaxTierFor(IContentCatalog content, int toolTier) => toolTier <= 0 ? 0
+        : Enumerable.Range(1, 9).Where(t => t - 1 <= toolTier && content.CraftModel.Commissioning.FeeFor(t).HasValue).DefaultIfEmpty(0).Max();
 }
 
 public sealed record OptimizationPlan(
@@ -224,12 +270,10 @@ public static class CraftOptimizer
         if (req.TargetTier > toolLimit && toolLimit < effectiveCraftCap)
         {
             warnings.Add(UiTextHelper.L(
-                $"工具最多做到 {toolLimit} 品，已按 {toolLimit} 品配料。",
-                $"This tool reaches Tier {toolLimit} at most; planned for Tier {toolLimit}."));
+                req.Commission != null ? CommissionLimitNote(toolLimit) : $"工具最多做到 {toolLimit} 品，已按 {toolLimit} 品配料。",
+                req.Commission != null ? CommissionLimitNote(toolLimit) : $"This tool reaches Tier {toolLimit} at most; planned for Tier {toolLimit}."));
         }
-        int aptitude = req.Aptitude > 0 ? req.Aptitude : req.Owner.Profile.CraftAptitudes.GetValueOrDefault(req.Recipe.CraftDiscipline);
-        int affinity = req.AffinityScore > 0 ? req.AffinityScore : CraftAffinityRules.QualityPoints(req.Owner, content.CraftModel, req.Recipe.CraftDiscipline);
-        int aid = req.AidScore > 0 ? req.AidScore : CraftAffinityRules.AidQualityPoints(req.Owner, content.Items, content.Effects, content.Engravings, content.CultivationMethods, content.CombatMethods, req.Recipe.CraftDiscipline);
+        var (aptitude, affinity, aid) = req.Hand();
 
         bool insightPromo = !req.Commissioned
             && RealmCoreRules.HasInsight(req.Owner, "craft")
@@ -293,6 +337,12 @@ public static class CraftOptimizer
             warnings.Add(compat.Message);
         }
 
+        if (toolLimit <= 0)
+        {
+            warnings.Add(CommissionLimitNote(0));
+            return Refused();
+        }
+
         IReadOnlyList<(string ItemId, int Quantity)>? bestInputs = (kind != null && kind.SlotList.Count > 0)
             ? OptimizeSlotted(req, forge, kind, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo,
                 ownedMap, placedMap, effectivePlaced, market, missing, blockedItems, warnings,
@@ -305,36 +355,21 @@ public static class CraftOptimizer
         {
             if (req.Frugal)
             {
-                // The fewest pieces cannot reach the tier; the cheapest tray that can is the next best saving.
+                // The minimum cannot reach the tier: allow one more piece at a time, within what any tray needs.
+                if (req.FrugalExtra > 0) return Refused();
                 OptimizationPlan relaxed = Optimize(req with { Frugal = false, Mode = OptimizeMode.Economy });
-                if (relaxed.CanCraft) return relaxed;
+                if (relaxed.CanCraft)
+                {
+                    int most = ForgeRules.Pieces(relaxed.Inputs);
+                    for (int extra = 1; extra < most; extra++)
+                    {
+                        OptimizationPlan plan = Optimize(req with { FrugalExtra = extra, ComputeVanillaSavings = false });
+                        if (plan.CanCraft) return ForgeRules.Pieces(plan.Inputs) <= most ? plan with { VanillaBaseCost = vanillaBaseCost } : relaxed;
+                    }
+                    return relaxed;
+                }
             }
-            return new OptimizationPlan(
-                CanCraft: false,
-                Inputs: effectivePlaced,
-                ResolvedTier: 0,
-                RawTier: 0,
-                OutputItemId: null,
-                Score: null,
-                QualityOdds: new Dictionary<int, double>(),
-                WastePct: 0,
-                TopPct: 0,
-                ExpectedQuality: 0,
-                Units: 0,
-                PotencyPct: 0,
-                TotalBaseCost: MaterialValuer.TotalBaseCost(effectivePlaced, content.Items),
-                TotalEffectiveCost: MaterialValuer.TotalEffectiveCost(effectivePlaced, ownedMap, content, null, market, req.Mode),
-                VanillaBaseCost: vanillaBaseCost,
-                GuaranteedSecondLine: null,
-                GuaranteedSpecialty: null,
-                StatWeights: new Dictionary<string, int>(),
-                HasCraftInsightPromotion: insightPromo,
-                Missing: missing,
-                BlockedProtectedItems: blockedItems.ToList(),
-                TargetAffixSatisfied: targetAffixSatisfied,
-                TargetSpecialtySatisfied: targetSpecialtySatisfied,
-                TargetQualitySatisfied: targetQualitySatisfied,
-                TargetWarning: string.Join(" ", warnings.Distinct()));
+            return Refused();
         }
 
         bestInputs = PlaceableOrder(kind, bestInputs, req.MaxDistinctSlots, content.Items) ?? bestInputs;
@@ -342,6 +377,33 @@ public static class CraftOptimizer
             ownedMap, market, vanillaBaseCost, missing, blockedItems.ToList(),
             targetAffixSatisfied, targetSpecialtySatisfied, targetQualitySatisfied,
             string.Join(" ", warnings.Distinct()));
+
+        OptimizationPlan Refused() => new OptimizationPlan(
+            CanCraft: false,
+            Inputs: effectivePlaced,
+            ResolvedTier: 0,
+            RawTier: 0,
+            OutputItemId: null,
+            Score: null,
+            QualityOdds: new Dictionary<int, double>(),
+            WastePct: 0,
+            TopPct: 0,
+            ExpectedQuality: 0,
+            Units: 0,
+            PotencyPct: 0,
+            TotalBaseCost: MaterialValuer.TotalBaseCost(effectivePlaced, content.Items),
+            TotalEffectiveCost: MaterialValuer.TotalEffectiveCost(effectivePlaced, ownedMap, content, null, market, req.Mode),
+            VanillaBaseCost: vanillaBaseCost,
+            GuaranteedSecondLine: null,
+            GuaranteedSpecialty: null,
+            StatWeights: new Dictionary<string, int>(),
+            HasCraftInsightPromotion: insightPromo,
+            Missing: missing,
+            BlockedProtectedItems: blockedItems.ToList(),
+            TargetAffixSatisfied: targetAffixSatisfied,
+            TargetSpecialtySatisfied: targetSpecialtySatisfied,
+            TargetQualitySatisfied: targetQualitySatisfied,
+            TargetWarning: string.Join(" ", warnings.Distinct()));
     }
 
     public static IReadOnlyDictionary<OptimizeMode, OptimizationPlan> CompareModes(OptimizationRequest baseReq)
@@ -402,10 +464,14 @@ public static class CraftOptimizer
         GearLinesDefinition gearLines = content.CombatModel.Gear ?? GearLinesDefinition.Empty;
         int unitsPerBatch = Math.Max(
             ForgeUnits(kind, perBatch, content.Items),
-            ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, craftTier, pieces, content.Items, gearLines));
+            ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, req.HandTier(resolvedTier), pieces, content.Items, gearLines));
 
         return (maxBatches, maxBatches * Math.Max(1, unitsPerBatch));
     }
+
+    internal static string CommissionLimitNote(int limit) => limit <= 0
+        ? UiTextHelper.L("本坊接不了这门代做", "This workshop cannot take this commission")
+        : UiTextHelper.L($"本坊代做最多 {limit} 品", $"This workshop's commissions reach Tier {limit} at most");
 
     public static int ForgeUnits(ForgeKindDefinition? kind, IReadOnlyList<(string ItemId, int Quantity)> placed, ItemCatalogDefinition items)
     {
@@ -559,7 +625,7 @@ public static class CraftOptimizer
                 int bandCeiling = forge.BandOf(classId).Max * (kind.LiftToLowest ? Math.Max(1, kind.LiftedPieceFactor) : 1);
                 int minFill = Math.Max(fillSlot.Min, Math.Max(1, bandMin - fixedPieces));
                 int maxFill = req.Frugal
-                    ? Math.Max(minFill, kind.LiftToLowest ? bandMin * Math.Max(1, kind.LiftedPieceFactor) - fixedPieces : 0)
+                    ? Math.Max(minFill, kind.LiftToLowest ? bandMin * Math.Max(1, kind.LiftedPieceFactor) - fixedPieces : 0) + req.FrugalExtra
                     : Math.Max(minFill, bandCeiling + (allowExtras ? extraPieces : 0) - fixedPieces);
 
                 int distinctBudget = Math.Max(0, req.MaxDistinctSlots - fixedInputs.Keys.Count(k => !placedForFilling.ContainsKey(k)));
@@ -943,7 +1009,7 @@ public static class CraftOptimizer
             var baseList = cfg.Select(kv => (kv.Key, kv.Value)).ToList();
             candidates.Add(baseList);
 
-            if (kind.Batch && !req.Frugal)
+            if (kind.Batch && (!req.Frugal || req.FrugalExtra > 0))
             {
                 int basePieces = baseList.Sum(x => x.Value);
                 int maxCap = Math.Max(basePieces, forge.CapOf(req.Recipe.ForgeClass));
@@ -966,7 +1032,7 @@ public static class CraftOptimizer
         }
 
         int toolLimit = req.ToolTierLimit;
-        if (kind.Batch && !req.Frugal)
+        if (kind.Batch && (!req.Frugal || req.FrugalExtra > 0))
         {
             candidates.AddRange(BatchTrays(req, forge, kind, ownedMap, placedMap, market, blockedItems));
         }
@@ -985,7 +1051,7 @@ public static class CraftOptimizer
             var fit = ForgeRules.Fit(kind, cand, items);
             if (!fit.Ok || PlaceableOrder(kind, cand, req.MaxDistinctSlots, items) == null) continue;
             var (minPieces, maxPieces) = PieceLimits(forge, req.Recipe.ForgeClass, cand, items);
-            if (ForgeRules.Pieces(cand) is int pieces && (pieces < minPieces || pieces > maxPieces)) continue;
+            if (ForgeRules.Pieces(cand) is int pieces && (pieces < minPieces || pieces > (req.FrugalExtra > 0 ? Math.Min(maxPieces, minPieces + req.FrugalExtra) : maxPieces))) continue;
 
             int actualTier = ActualResolvedTier(cand, req, forge, effectiveCraftCap, out ItemDefinition? picked);
             if (actualTier <= 0 || actualTier > toolLimit) continue;
@@ -996,7 +1062,7 @@ public static class CraftOptimizer
             bool qualOk = true;
             if (bears && minScoreReq > int.MinValue)
             {
-                ForgeScore qScore = ForgeRules.Score(cand, actualTier, craftTier, aptitude, items, forge, req.Recipe.ForgeClass, affinity, aid);
+                ForgeScore qScore = ForgeRules.Score(cand, actualTier, req.HandTier(actualTier), aptitude, items, forge, req.Recipe.ForgeClass, affinity, aid);
                 qualOk = qScore.Total >= minScoreReq;
             }
 
@@ -1182,7 +1248,7 @@ public static class CraftOptimizer
         var (minPieces, maxPieces) = forge.BandOf(classId);
         if (req.Frugal)
         {
-            maxPieces = minPieces;
+            maxPieces = Math.Min(maxPieces, minPieces + req.FrugalExtra);
         }
         int mainMin = forge.MainMinOf(classId, targetTier);
 
@@ -1733,7 +1799,7 @@ public static class CraftOptimizer
                         var (reqMin, reqMax) = PieceLimits(forge, req.Recipe.ForgeClass, evalList, req.Content.Items);
                         int evalPieces = ForgeRules.Pieces(evalList);
                         if (evalPieces < reqMin || evalPieces > reqMax) continue;
-                        if (req.Frugal && evalPieces > Math.Max(reqMin, evalPieces - p + minPieces)) continue;
+                        if (req.Frugal && evalPieces > Math.Max(reqMin, evalPieces - p + minPieces) + req.FrugalExtra) continue;
                         if (PlaceableOrder(kind, evalList, req.MaxDistinctSlots, req.Content.Items) == null) continue;
                     }
 
@@ -1747,7 +1813,7 @@ public static class CraftOptimizer
 
                     bool bears = picked != null && ItemQualityRules.Bears(picked, gearLines);
                     bool qualPass = !bears || minScoreReq <= int.MinValue ||
-                        ForgeRules.Score(evalList, actualTier, craftTier, aptitude, req.Content.Items, forge, req.Recipe.ForgeClass, affinity, aid).Total >= minScoreReq;
+                        ForgeRules.Score(evalList, actualTier, req.HandTier(actualTier), aptitude, req.Content.Items, forge, req.Recipe.ForgeClass, affinity, aid).Total >= minScoreReq;
 
                     double obj = ScoreObjective(req, forge, kind, evalList, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
                     // Secondary tie-breaker on lower depletion penalty (tiny weight so it never overrides real cost/quality)
@@ -1900,7 +1966,7 @@ public static class CraftOptimizer
         var owned = req.Owner.Items.Where(s => s.Quantity > 0 && ItemOperations.CountsById(s))
             .GroupBy(s => s.ItemId, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.Sum(s => s.Quantity), StringComparer.Ordinal);
-        int aptitude = req.Aptitude > 0 ? req.Aptitude : req.Owner.Profile.CraftAptitudes.GetValueOrDefault(req.Recipe.CraftDiscipline);
+        int aptitude = req.Hand().Aptitude;
         return ScoreObjective(req, forge, forge.KindOf(req.Recipe.ForgeClass), plan.Inputs,
             plan.OutputItemId is { } made ? content.Items.Find(made) : null, plan.ResolvedTier, craftTier,
             Math.Max(plan.ResolvedTier, 1), aptitude, plan.Score?.Affinity ?? 0, plan.Score?.Aid ?? 0, plan.HasCraftInsightPromotion,
@@ -1928,13 +1994,13 @@ public static class CraftOptimizer
         string? specId = !string.IsNullOrEmpty(req.TargetSpecialtyItemId)
             ? GearSpecialtyRules.OfMaterial(gearLines, req.TargetSpecialtyItemId)?.Id
             : null;
-        double effCost = MaterialValuer.TotalEffectiveCost(inputs, ownedMap, content, specId, market, req.Mode);
+        double effCost = MaterialValuer.TotalEffectiveCost(inputs, ownedMap, content, specId, market, req.Mode) + req.CommissionFee(resolvedTier);
         int pieces = ForgeRules.Pieces(inputs);
 
         bool bears = picked != null && ItemQualityRules.Bears(picked, gearLines);
         int units = Math.Max(
             ForgeUnits(kind, inputs, content.Items),
-            Math.Max(1, ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, craftTier, pieces, content.Items, gearLines)));
+            Math.Max(1, ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, req.HandTier(resolvedTier), pieces, content.Items, gearLines)));
 
         if (!bears)
         {
@@ -1947,7 +2013,7 @@ public static class CraftOptimizer
             return -(effCost / units) * 1000.0 - pieces * 0.01;
         }
 
-        ForgeScore score = ForgeRules.Score(inputs, resolvedTier, craftTier, aptitude, content.Items, forge, req.Recipe.ForgeClass, affinity, aid);
+        ForgeScore score = ForgeRules.Score(inputs, resolvedTier, req.HandTier(resolvedTier), aptitude, content.Items, forge, req.Recipe.ForgeClass, affinity, aid);
         var (wastePct, topPct, expQual, unitSale) = market.OutcomeOf(forge, picked!, score.Total, insightPromo);
 
         int potency = forge.PotencyOf(req.Recipe.ForgeClass, pieces);
@@ -2015,7 +2081,7 @@ public static class CraftOptimizer
         bool bears = picked != null && ItemQualityRules.Bears(picked, gearLines);
 
         ForgeScore? score = bears && resolvedTier > 0
-            ? ForgeRules.Score(inputs, resolvedTier, craftTier, aptitude, content.Items, forge, req.Recipe.ForgeClass, affinity, aid)
+            ? ForgeRules.Score(inputs, resolvedTier, req.HandTier(resolvedTier), aptitude, content.Items, forge, req.Recipe.ForgeClass, affinity, aid)
             : null;
 
         var odds = new Dictionary<int, double>();
@@ -2028,7 +2094,7 @@ public static class CraftOptimizer
 
         int pieces = ForgeRules.Pieces(inputs);
         int units = Math.Max(ForgeUnits(kind, inputs, content.Items),
-            ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, craftTier, pieces, content.Items, gearLines));
+            ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, req.HandTier(resolvedTier), pieces, content.Items, gearLines));
         int potency = forge.PotencyOf(req.Recipe.ForgeClass, pieces);
 
         bool isGear = picked != null && gearLines.ClassOf(picked) != null;
@@ -2044,9 +2110,10 @@ public static class CraftOptimizer
         double expectedSale = picked != null
             ? EstimateExpectedSaleStones(picked, content, score?.Total ?? 999, insightPromo, units, forge)
             : 0.0;
-        double expectedNet = expectedSale - effCost;
+        double cost = effCost + req.CommissionFee(resolvedTier);
+        double expectedNet = expectedSale - cost;
         double successUnits = Math.Max(0.01, units * (1.0 - wastePct / 100.0));
-        double costPerUnit = effCost / successUnits;
+        double costPerUnit = cost / successUnits;
 
         var (maxBatches, maxBatchProducts) = ComputeMaxBatches(req, inputs);
 

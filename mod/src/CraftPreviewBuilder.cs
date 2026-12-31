@@ -72,10 +72,7 @@ public static class CraftPreviewBuilder
         ForgeKindDefinition? kind = forge.KindOf(req.Recipe.ForgeClass);
         GearLinesDefinition gearLines = content.CombatModel.Gear ?? GearLinesDefinition.Empty;
 
-        int craftTier = req.CraftTier > 0 ? req.CraftTier : req.Owner.TierOf(req.Recipe.CraftDiscipline);
-        int aptitude = req.Aptitude > 0 ? req.Aptitude : req.Owner.Profile.CraftAptitudes.GetValueOrDefault(req.Recipe.CraftDiscipline);
-        int affinity = req.AffinityScore > 0 ? req.AffinityScore : CraftAffinityRules.QualityPoints(req.Owner, content.CraftModel, req.Recipe.CraftDiscipline);
-        int aid = req.AidScore > 0 ? req.AidScore : CraftAffinityRules.AidQualityPoints(req.Owner, content.Items, content.Effects, content.Engravings, content.CultivationMethods, content.CombatMethods, req.Recipe.CraftDiscipline);
+        var (aptitude, affinity, aid) = req.Hand();
         bool insightPromo = !req.Commissioned
             && RealmCoreRules.HasInsight(req.Owner, "craft")
             && SoulInsightService.Mastered(req.Owner, req.Recipe.CraftDiscipline, content);
@@ -151,7 +148,7 @@ public static class CraftPreviewBuilder
 
         if (!canCraft) return Refused();
 
-        int effectiveCraftCap = req.Commissioned ? 9 : Math.Max(1, craftTier);
+        int effectiveCraftCap = req.Commissioned ? 9 : Math.Max(1, req.HandTier(1));
         WorldCharacter? reader = !req.Commissioned && RecipeBooks.IsPlayer(req.Owner) ? req.Owner : null;
         MarketValuationContext market = req.MarketContext ?? new MarketValuationContext(req.World, content);
         int rawTier = ForgeRules.TierOf(req.Placed, content.Items, forge, req.Recipe.ForgeClass);
@@ -167,14 +164,15 @@ public static class CraftPreviewBuilder
         if ((picked?.Tier ?? cappedTier) > toolLimit)
         {
             missing.Add(new MissingRequirement(req.Recipe.ForgeClass, picked?.Tier ?? cappedTier, 1, Array.Empty<string>(), false,
-                UiTextHelper.L($"工具最多做到 {toolLimit} 品", $"This tool reaches Tier {toolLimit} at most")));
+                req.Commission != null ? CraftOptimizer.CommissionLimitNote(toolLimit)
+                    : UiTextHelper.L($"工具最多做到 {toolLimit} 品", $"This tool reaches Tier {toolLimit} at most")));
             return Refused();
         }
 
         int resolvedTier = picked?.Tier ?? cappedTier;
         bool bears = picked != null && ItemQualityRules.Bears(picked, gearLines);
         ForgeScore? score = bears && resolvedTier > 0
-            ? ForgeRules.Score(req.Placed, resolvedTier, craftTier, aptitude, content.Items, forge, req.Recipe.ForgeClass, affinity, aid)
+            ? ForgeRules.Score(req.Placed, resolvedTier, req.HandTier(resolvedTier), aptitude, content.Items, forge, req.Recipe.ForgeClass, affinity, aid)
             : null;
 
         var odds = new Dictionary<int, double>();
@@ -186,7 +184,7 @@ public static class CraftPreviewBuilder
 
         int piecesCount = ForgeRules.Pieces(req.Placed);
         int units = Math.Max(CraftOptimizer.ForgeUnits(kind, req.Placed, content.Items),
-            ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, craftTier, piecesCount, content.Items, gearLines));
+            ForgeRules.FurnaceYield(forge, kind, resolvedTier, req.ToolTier, req.HandTier(resolvedTier), piecesCount, content.Items, gearLines));
         int potency = forge.PotencyOf(req.Recipe.ForgeClass, piecesCount);
         bool isGear = picked != null && gearLines.ClassOf(picked) != null;
         string? secondLine = isGear ? ForgeRules.SecondLine(req.Placed, content.Items, forge) : null;
@@ -200,7 +198,8 @@ public static class CraftPreviewBuilder
         double expectedSale = picked != null
             ? CraftOptimizer.EstimateExpectedSaleStones(picked, content, score?.Total ?? 999, insightPromo, units, forge)
             : 0.0;
-        double expectedNet = expectedSale - effCost;
+        double cost = effCost + req.CommissionFee(resolvedTier);
+        double expectedNet = expectedSale - cost;
         double successUnits = Math.Max(0.01, units * (1.0 - wastePct / 100.0));
         var (maxBatches, maxBatchProducts) = CraftOptimizer.ComputeMaxBatches(req, req.Placed);
 
@@ -228,7 +227,7 @@ public static class CraftPreviewBuilder
             BlockedProtectedItems: Array.Empty<string>(),
             ExpectedSaleStones: expectedSale,
             ExpectedNetProfit: expectedNet,
-            CostPerSuccessUnit: effCost / successUnits,
+            CostPerSuccessUnit: cost / successUnits,
             MaxBatches: maxBatches,
             MaxBatchProducts: maxBatchProducts);
 

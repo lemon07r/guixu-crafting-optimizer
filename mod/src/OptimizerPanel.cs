@@ -73,7 +73,7 @@ internal static class OptimizerPanel
             };
             UiType.Apply(mb, UiType.Tier.Caption);
             if (cfg.Mode == m) InkSkin.Golden(mb); else InkSkin.VenueButton(mb);
-            mb.Pressed += () => { cfg.Mode = m; cfg.Save(); Rebuild(host, world, content); };
+            mb.Pressed += () => { cfg.Mode = m; Save(); Rebuild(host, world, content); };
             modeRow.AddChild(mb);
         }
 
@@ -95,7 +95,7 @@ internal static class OptimizerPanel
             };
             UiType.Apply(qb, UiType.Tier.Caption);
             if (cfg.MinQualityTarget == qVal) InkSkin.Golden(qb); else InkSkin.VenueButton(qb);
-            qb.Pressed += () => { cfg.MinQualityTarget = qVal; cfg.Save(); Rebuild(host, world, content); };
+            qb.Pressed += () => { cfg.MinQualityTarget = qVal; Save(); Rebuild(host, world, content); };
             qtRow.AddChild(qb);
         }
 
@@ -115,7 +115,7 @@ internal static class OptimizerPanel
                 };
                 UiType.Apply(pb, UiType.Tier.Caption);
                 if (cfg.MinQualityChancePct == pct) InkSkin.Golden(pb); else InkSkin.VenueButton(pb);
-                pb.Pressed += () => { cfg.MinQualityChancePct = pct; cfg.Save(); Rebuild(host, world, content); };
+                pb.Pressed += () => { cfg.MinQualityChancePct = pct; Save(); Rebuild(host, world, content); };
                 qpRow.AddChild(pb);
             }
         }
@@ -159,8 +159,8 @@ internal static class OptimizerPanel
         var plus = new Button { Text = "+", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(48f, 44f) };
         InkSkin.VenueButton(minus);
         InkSkin.VenueButton(plus);
-        minus.Pressed += () => { cfg.ReserveMinStock = Math.Max(0, cfg.ReserveMinStock - 1); cfg.Save(); Rebuild(host, world, content); };
-        plus.Pressed += () => { cfg.ReserveMinStock = Math.Min(99, cfg.ReserveMinStock + 1); cfg.Save(); Rebuild(host, world, content); };
+        minus.Pressed += () => { cfg.ReserveMinStock = Math.Max(0, cfg.ReserveMinStock - 1); Save(); Rebuild(host, world, content); };
+        plus.Pressed += () => { cfg.ReserveMinStock = Math.Min(99, cfg.ReserveMinStock + 1); Save(); Rebuild(host, world, content); };
         resRow.AddChild(minus);
         resRow.AddChild(plus);
 
@@ -196,7 +196,7 @@ internal static class OptimizerPanel
                 int itemRes = cfg.GetReserveFor(def.Id);
                 var rMinus = new Button { Text = "-", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(44f, 44f) };
                 InkSkin.VenueButton(rMinus);
-                rMinus.Pressed += () => { cfg.SetReserveFor(def.Id, Math.Max(0, itemRes - 1)); Rebuild(host, world, content); };
+                rMinus.Pressed += () => { cfg.SetReserveFor(def.Id, Math.Max(0, itemRes - 1)); CraftingUiPatches.SettingsChanged(); Rebuild(host, world, content); };
                 r.AddChild(rMinus);
 
                 var rLbl = new Label { Text = UiTextHelper.L($"留{itemRes}", $"Res:{itemRes}"), VerticalAlignment = VerticalAlignment.Center };
@@ -205,7 +205,7 @@ internal static class OptimizerPanel
 
                 var rPlus = new Button { Text = "+", FocusMode = Control.FocusModeEnum.None, CustomMinimumSize = new Vector2(44f, 44f) };
                 InkSkin.VenueButton(rPlus);
-                rPlus.Pressed += () => { cfg.SetReserveFor(def.Id, itemRes + 1); Rebuild(host, world, content); };
+                rPlus.Pressed += () => { cfg.SetReserveFor(def.Id, itemRes + 1); CraftingUiPatches.SettingsChanged(); Rebuild(host, world, content); };
                 r.AddChild(rPlus);
 
                 bool isProt = cfg.IsProtected(def.Id);
@@ -217,10 +217,16 @@ internal static class OptimizerPanel
                 };
                 UiType.Apply(btn, UiType.Tier.Caption);
                 if (isProt) InkSkin.Golden(btn); else InkSkin.VenueButton(btn);
-                btn.Pressed += () => { cfg.ToggleProtected(def.Id); Rebuild(host, world, content); };
+                btn.Pressed += () => { cfg.ToggleProtected(def.Id); CraftingUiPatches.SettingsChanged(); Rebuild(host, world, content); };
                 r.AddChild(btn);
             }
         }
+    }
+
+    private static void Save()
+    {
+        ModConfig.Current.Save();
+        CraftingUiPatches.SettingsChanged();
     }
 
     private static void AddToggle(GameBootstrap host, WorldSnapshot? world, IContentCatalog? content, string label, Func<bool> get, Action<bool> set)
@@ -244,7 +250,7 @@ internal static class OptimizerPanel
         btn.Pressed += () =>
         {
             set(!get());
-            ModConfig.Current.Save();
+            Save();
             Rebuild(host, world, content);
         };
         row.AddChild(btn);

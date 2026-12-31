@@ -307,6 +307,7 @@ internal static class SourcingModal
             resMinus.Pressed += () =>
             {
                 ModConfig.Current.SetReserveFor(item.ItemId, Math.Max(0, curRes - 1));
+                CraftingUiPatches.SettingsChanged();
                 onProtectionChanged?.Invoke();
                 var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : currentSummary;
                 Rebuild(host, world, content, next, onProtectionChanged, onRefreshSummary);
@@ -322,6 +323,7 @@ internal static class SourcingModal
             resPlus.Pressed += () =>
             {
                 ModConfig.Current.SetReserveFor(item.ItemId, curRes + 1);
+                CraftingUiPatches.SettingsChanged();
                 onProtectionChanged?.Invoke();
                 var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : currentSummary;
                 Rebuild(host, world, content, next, onProtectionChanged, onRefreshSummary);
@@ -333,6 +335,7 @@ internal static class SourcingModal
             protBtn.Pressed += () =>
             {
                 ModConfig.Current.ToggleProtected(item.ItemId);
+                CraftingUiPatches.SettingsChanged();
                 onProtectionChanged?.Invoke();
                 var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : currentSummary;
                 Rebuild(host, world, content, next, onProtectionChanged, onRefreshSummary);

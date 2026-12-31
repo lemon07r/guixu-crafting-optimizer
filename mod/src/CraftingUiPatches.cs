@@ -46,6 +46,10 @@ internal static class CraftingUiPatches
         PatchUtil.SafeFieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>("_inputs");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>? RoomForgeInputsRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, List<(string ItemId, int Quantity)?>>("_forgeInputs");
+    private static readonly AccessTools.FieldRef<BuildingRoomScene, LocationSlotDefinition?>? RoomSlotRef =
+        PatchUtil.SafeFieldRef<BuildingRoomScene, LocationSlotDefinition?>("_slot");
+    private static readonly PropertyInfo? RoomForgeTrayStaleProp =
+        AccessTools.Property(typeof(BuildingRoomScene), "ForgeTrayStale");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, bool>? RoomTrayRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, bool>("_tray");
 
@@ -185,7 +189,7 @@ internal static class CraftingUiPatches
         OptimizeMode mode,
         int targetTier,
         int toolTier,
-        bool commissioned,
+        CommissionTerms? commission,
         string? preferredOutputId,
         bool frugal,
         bool computeVanillaSavings,
@@ -200,8 +204,8 @@ internal static class CraftingUiPatches
             MaxDistinctSlots: Math.Max(1, maxDistinctSlots),
             Mode: mode,
             TargetTier: targetTier,
-            ToolTier: toolTier,
-            Commissioned: commissioned,
+            ToolTier: commission?.ToolTier ?? toolTier,
+            Commissioned: commission != null,
             PreferredOutputId: string.IsNullOrEmpty(preferredOutputId) ? null : preferredOutputId,
             TargetStatBias: ActiveState.TargetStatBias,
             TargetSpecialtyItemId: ActiveState.TargetSpecialtyItemId,
@@ -210,7 +214,29 @@ internal static class CraftingUiPatches
             MinQualityTarget: ModConfig.Current.MinQualityTarget,
             MinQualityChancePct: ModConfig.Current.MinQualityChancePct,
             FullTrayReoptimize: forceFullReoptimize || ModConfig.Current.FullTrayReoptimize,
-            StrictTargets: ModConfig.Current.StrictTargets);
+            StrictTargets: ModConfig.Current.StrictTargets) { Commission = commission };
+    }
+
+    private static CommissionTerms? CommissionFor(BuildingRoomScene room, WorldSnapshot world, IContentCatalog content, CraftingRecipeDefinition recipe)
+    {
+        if (!(RoomCommissionedRef?.Invoke(room) ?? false)) return null;
+        return RoomSlotRef?.Invoke(room) is { } facility
+            ? CommissionTerms.At(world, content, facility, recipe)
+            : new CommissionTerms(0, 0, null);
+    }
+
+    // The game ignores a tray left over from another recipe class and clears it on Fill.
+    private static IReadOnlyList<(string ItemId, int Quantity)> ProposalTray(BuildingRoomScene room, IReadOnlyList<(string ItemId, int Quantity)> placed, bool isAlchemy) =>
+        !isAlchemy && RoomForgeTrayStaleProp?.GetValue(room) is true ? Array.Empty<(string, int)>() : placed;
+
+    internal static void SettingsChanged()
+    {
+        ActiveState.LastPlan = null;
+        _alchemyPreview = default;
+        if (_activeRoom != null && GodotObject.IsInstanceValid(_activeRoom) && _activeRoom.IsInsideTree())
+        {
+            RoomRequestRefresh?.Invoke(_activeRoom, null);
+        }
     }
 
     private static int GetRoomSlots(BuildingRoomScene room, IContentCatalog content, bool isAlchemy)
@@ -335,7 +361,7 @@ internal static class CraftingUiPatches
 
             string? prefOut = null;
             int toolTier = 0;
-            bool commissioned = false;
+            CommissionTerms? commission = null;
             WorldSnapshot? world = null;
             if (_activeRoom != null && GodotObject.IsInstanceValid(_activeRoom)
                 && _activeRoom.IsInsideTree() && _activeRoom.Visible && RoomContextRef != null)
@@ -347,13 +373,13 @@ internal static class CraftingUiPatches
                     world = activeWorld;
                     prefOut = RoomForgePickRef?.Invoke(_activeRoom);
                     toolTier = RoomToolRef?.Invoke(_activeRoom)?.Tier ?? 0;
-                    commissioned = RoomCommissionedRef?.Invoke(_activeRoom) ?? false;
+                    commission = CommissionFor(_activeRoom, activeWorld, content, recipe);
                 }
             }
 
             bool shiftHeld = !UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift);
             var req = BuildCraftContext(world, owner, content, recipe, placed, slots, mode, targetTier,
-                toolTier, commissioned, prefOut, frugal, computeVanillaSavings: false, forceFullReoptimize: shiftHeld);
+                toolTier, commission, prefOut, frugal, computeVanillaSavings: false, forceFullReoptimize: shiftHeld);
             OptimizationPlan plan = CraftOptimizer.Optimize(req);
             ActiveState.LastPlan = plan;
 
@@ -429,8 +455,15 @@ internal static class CraftingUiPatches
 
     private static void AfterBuildAlchemyTray(BuildingRoomScene __instance)
     {
-        if (!ModConfig.Current.Enabled || RoomContextRef == null || RoomRecipeRef == null || RoomAlchemyFrugalBarRef == null) return;
+        if (RoomContextRef == null || RoomRecipeRef == null || RoomAlchemyFrugalBarRef == null) return;
         _activeRoom = __instance;
+        if (!ModConfig.Current.Enabled)
+        {
+            if (PatchUtil.FindByName<Control>(__instance, "CraftOptAlchemyBar") is { } oldBar) oldBar.Visible = false;
+            RestoreTooltip(PatchUtil.FindByName<Button>(__instance, "RoomFrugalFill"));
+            RestoreAlchemyTooltips(__instance);
+            return;
+        }
         try
         {
             Control? frugalBar = RoomAlchemyFrugalBarRef(__instance);
@@ -585,8 +618,13 @@ internal static class CraftingUiPatches
     // Runs from the tray and the footer: the game rebuilds the footer only when the tray's contents change.
     private static void AfterBuildAlchemyFooter(BuildingRoomScene __instance, WorldSnapshot world)
     {
-        if (!ModConfig.Current.Enabled || !ModConfig.Current.ShowPreviews || RoomContextRef == null || RoomRecipeRef == null) return;
+        if (!ModConfig.Current.Enabled || RoomContextRef == null || RoomRecipeRef == null) return;
         _activeRoom = __instance;
+        if (!ModConfig.Current.ShowPreviews)
+        {
+            RestoreAlchemyTooltips(__instance);
+            return;
+        }
         try
         {
             Control? actionPanel = PatchUtil.FindByName<Control>(__instance, "RoomAlchemyAction");
@@ -603,10 +641,10 @@ internal static class CraftingUiPatches
             {
                 WorldCharacter pool = (RoomMaterialPool?.Invoke(__instance, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
                 int toolTier = RoomToolRef?.Invoke(__instance)?.Tier ?? 0;
-                bool commissioned = RoomCommissionedRef?.Invoke(__instance) ?? false;
+                CommissionTerms? commission = CommissionFor(__instance, world, ctx.Content, recipe);
 
                 var req = BuildCraftContext(world, pool, ctx.Content, recipe, placed, GetRoomSlots(__instance, ctx.Content, isAlchemy: true), EffectiveMode,
-                    ActiveState.TargetTierOverride, toolTier, commissioned, null, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
+                    ActiveState.TargetTierOverride, toolTier, commission, null, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
                 OptimizationPlan plan = CraftOptimizer.Optimize(req);
                 OptimizationPlan placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
 
@@ -617,6 +655,7 @@ internal static class CraftingUiPatches
             }
             string tip = _alchemyPreview.Tip;
             Control? press = PatchUtil.FindByName<Control>(actionPanel, "RoomAlchemyPress") ?? actionPanel;
+            RememberTooltip(press);
             PatchUtil.SetTooltip(press, UiTextHelper.L("炼制筹算预测", "Crafting Optimizer Preview"), tip);
 
             Button? prevBtn = PatchUtil.FindByName<Button>(__instance, "CraftOptPreviewBtn");
@@ -629,10 +668,38 @@ internal static class CraftingUiPatches
         catch { }
     }
 
+    private const string OwnTooltipMeta = "craft_opt_own_tooltip";
+    private const string OwnTitleMeta = "craft_opt_own_title";
+
+    private static void RestoreAlchemyTooltips(BuildingRoomScene room)
+    {
+        if (PatchUtil.FindByName<Button>(room, "CraftOptPreviewBtn") is { } preview) preview.TooltipText = "";
+        Control? action = PatchUtil.FindByName<Control>(room, "RoomAlchemyAction");
+        Control? press = action == null ? null : PatchUtil.FindByName<Control>(action, "RoomAlchemyPress") ?? action;
+        RestoreTooltip(press);
+    }
+
+    private static void RememberTooltip(Control control)
+    {
+        if (control.HasMeta(OwnTooltipMeta)) return;
+        control.SetMeta(OwnTooltipMeta, control.TooltipText);
+        control.SetMeta(OwnTitleMeta, control.HasMeta("tooltip_title") ? control.GetMeta("tooltip_title") : "");
+    }
+
+    private static void RestoreTooltip(Control? control)
+    {
+        if (control == null || !control.HasMeta(OwnTooltipMeta)) return;
+        control.TooltipText = control.GetMeta(OwnTooltipMeta).AsString();
+        string title = control.GetMeta(OwnTitleMeta).AsString();
+        if (title.Length > 0) control.SetMeta("tooltip_title", title); else control.RemoveMeta("tooltip_title");
+        control.RemoveMeta(OwnTooltipMeta);
+        control.RemoveMeta(OwnTitleMeta);
+    }
+
     private static void AfterBuildForgeWorkspace(BuildingRoomScene __instance, WorldSnapshot world)
     {
-        if (!ModConfig.Current.Enabled || RoomContextRef == null || RoomWorkRecipeRef == null) return;
         _activeRoom = __instance;
+        if (!ModConfig.Current.Enabled || RoomContextRef == null || RoomWorkRecipeRef == null) return;
         try
         {
             Control? ws = PatchUtil.FindByName<Control>(__instance, "RoomCraftWorkspace");
@@ -655,7 +722,7 @@ internal static class CraftingUiPatches
 
             WorldCharacter pool = (RoomMaterialPool?.Invoke(__instance, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
             int toolTier = RoomToolRef?.Invoke(__instance)?.Tier ?? 0;
-            bool commissioned = RoomCommissionedRef?.Invoke(__instance) ?? false;
+            CommissionTerms? commission = CommissionFor(__instance, world, ctx.Content, recipe);
 
             if (PatchUtil.FindByName<Control>(column, "CraftOptForgeFlow") != null) return;
             var flow = new HFlowContainer
@@ -727,8 +794,8 @@ internal static class CraftingUiPatches
             if (ModConfig.Current.ShowPreviews)
             {
                 var req = BuildCraftContext(world, pool, ctx.Content, recipe, placed, slots, EffectiveMode,
-                    ActiveState.TargetTierOverride, toolTier, commissioned, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
-                OptimizationPlan plan = CraftOptimizer.Optimize(req);
+                    ActiveState.TargetTierOverride, toolTier, commission, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
+                OptimizationPlan plan = CraftOptimizer.Optimize(req with { Placed = ProposalTray(__instance, placed, isAlchemy: false) });
                 OptimizationPlan placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
 
                 string pillTxt = CraftPreviewBuilder.BuildPillText(placed.Length > 0 && placedPlan.CanCraft ? placedPlan : plan, EffectiveMode, ctx.Content);
@@ -1037,15 +1104,16 @@ internal static class CraftingUiPatches
     {
         WorldCharacter pool = (RoomMaterialPool?.Invoke(room, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
         int toolTier = RoomToolRef?.Invoke(room)?.Tier ?? 0;
-        bool commissioned = RoomCommissionedRef?.Invoke(room) ?? false;
+        CommissionTerms? commission = CommissionFor(room, world, content, recipe);
         string? prefPick = RoomForgePickRef?.Invoke(room);
 
         var req = BuildCraftContext(world, pool, content, recipe, placed, slots, EffectiveMode,
-            ActiveState.TargetTierOverride, toolTier, commissioned, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
+            ActiveState.TargetTierOverride, toolTier, commission, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: true);
 
         OptimizationPlan placedPlan = CraftPreviewBuilder.EvaluatePlaced(req);
-        OptimizationPlan proposedPlan = CraftOptimizer.Optimize(req);
-        var comparison = CraftOptimizer.CompareModes(req);
+        OptimizationRequest proposal = req with { Placed = ProposalTray(room, placed, isAlchemy) };
+        OptimizationPlan proposedPlan = CraftOptimizer.Optimize(proposal);
+        var comparison = CraftOptimizer.CompareModes(proposal);
 
         PreviewModal.Show(room, req, placedPlan, proposedPlan, comparison, (chosenMode, fillNow) =>
         {
@@ -1072,11 +1140,11 @@ internal static class CraftingUiPatches
         bool isAlchemy)
     {
         int toolTier = RoomToolRef?.Invoke(room)?.Tier ?? 0;
-        bool commissioned = RoomCommissionedRef?.Invoke(room) ?? false;
+        CommissionTerms? commission = CommissionFor(room, world, content, recipe);
         string? prefPick = RoomForgePickRef?.Invoke(room);
 
         PlannerModal.Show(room, world, content, recipe, slots, ActiveState.TargetTierOverride,
-            toolTier, commissioned, prefPick, plan =>
+            toolTier, commission, prefPick, plan =>
             {
                 ApplyPlanToRoom(room, plan, isAlchemy);
                 if (GodotObject.IsInstanceValid(room)) RoomRequestRefresh?.Invoke(room, null);
@@ -1132,11 +1200,11 @@ internal static class CraftingUiPatches
     {
         WorldCharacter pool = (RoomMaterialPool?.Invoke(room, new object[] { world }) as WorldCharacter) ?? world.PlayerCharacter;
         int toolTier = RoomToolRef?.Invoke(room)?.Tier ?? 0;
-        bool commissioned = RoomCommissionedRef?.Invoke(room) ?? false;
+        CommissionTerms? commission = CommissionFor(room, world, content, recipe);
         string? prefPick = RoomForgePickRef?.Invoke(room);
 
         var req = BuildCraftContext(world, pool, content, recipe, placed, slots, EffectiveMode,
-            ActiveState.TargetTierOverride, toolTier, commissioned, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: false);
+            ActiveState.TargetTierOverride, toolTier, commission, prefPick, UiPreferences.CraftFrugalFill, computeVanillaSavings: false);
         var plan = CraftOptimizer.Optimize(req);
         // A tray that blocks the target is not a shortage: ask what the recipe itself lacks.
         if (!plan.CanCraft && placed.Count > 0)
@@ -1174,6 +1242,7 @@ internal static class CraftingUiPatches
         Button? frugalBtn = PatchUtil.FindByName<Button>(root, "RoomFrugalFill");
         if (frugalBtn != null && GodotObject.IsInstanceValid(frugalBtn))
         {
+            RememberTooltip(frugalBtn);
             frugalBtn.TooltipText = UiTextHelper.L(
                 "勾上后，一键放入只放起炼最少件数，正交叠加于「省/衡/质/利」策略之上。",
                 "When checked, auto-fill caps ingredients to minimum required pieces (orthogonal to Econ/Bal/Qual/Profit modes).");

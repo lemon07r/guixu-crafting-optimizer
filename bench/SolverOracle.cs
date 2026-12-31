@@ -22,7 +22,7 @@ internal static class SolverOracle
         var gear = catalog.CombatModel.Gear ?? GearLinesDefinition.Empty;
         var recipes = catalog.CraftingRecipes.All.Where(r => r.IsForge && r.ForgeClass.Length > 0).ToList();
         var rng = new Random(seed);
-        int ran = 0, illegal = 0, missed = 0, suboptimal = 0, extras = 0, lifted = 0;
+        int ran = 0, illegal = 0, missed = 0, suboptimal = 0, wasteful = 0, extras = 0, lifted = 0;
         var gaps = new List<double>();
 
         while (ran < cases)
@@ -76,14 +76,19 @@ internal static class SolverOracle
             var req = new OptimizationRequest(null, owner, catalog, recipe, placed, slots, mode,
                 TargetTier: target, ToolTier: toolTier, CraftTier: CraftCap, ComputeVanillaSavings: false,
                 AllowOptionalWondersOverride: true, IgnoreProtection: true, Frugal: frugal);
-            if (new CraftingService(catalog).RecipeCapOf(owner, recipe) == 0)
+            CommissionTerms? commission = rng.Next(6) != 0 ? null
+                : new CommissionTerms(toolTier, CommissionTerms.MaxTierFor(catalog, toolTier), rng.Next(2) == 0 ? null : crafter);
+            if (commission != null) req = req with { Commissioned = true, Commission = commission };
+            int craftCap = commission != null ? 9 : CraftCap;
+            if (commission == null && new CraftingService(catalog).RecipeCapOf(owner, recipe) == 0)
             {
                 // Nothing may be started; the solver only offers a gathering plan and has to say so.
                 if (CraftOptimizer.Optimize(req).TargetWarning.Length == 0) { illegal++; log($"NO BOOK WARNING {recipe.Id}"); }
                 continue;
             }
-            int reach = CraftingService.ToolReach(owner, toolTier, recipe.CraftDiscipline, catalog) + 1;
-            int aim = Math.Min(Math.Min(target, CraftCap), reach);
+            int reach = commission != null ? Enumerable.Range(1, toolTier + 1).Last(t => catalog.CraftModel.Commissioning.FeeFor(t) != null)
+                : CraftingService.ToolReach(owner, toolTier, recipe.CraftDiscipline, catalog) + 1;
+            int aim = Math.Min(Math.Min(target, craftCap), reach);
             int want = MadeAt(aim) is > 0 and int direct ? direct : Enumerable.Range(aim + 1, 9).Select(MadeAt).FirstOrDefault(t => t > 0);
             var market = new MarketValuationContext(null, catalog);
             ran++;
@@ -105,7 +110,7 @@ internal static class SolverOracle
 
             int OutputTier(IReadOnlyList<(string ItemId, int Quantity)> tray)
             {
-                return MadeAt(ForgeRules.Capped(Math.Max(1, ForgeRules.TierOf(tray, catalog.Items, forge, recipe.ForgeClass)), CraftCap));
+                return MadeAt(ForgeRules.Capped(Math.Max(1, ForgeRules.TierOf(tray, catalog.Items, forge, recipe.ForgeClass)), craftCap));
             }
 
             // CraftingService.ResolveForge: pick the product first, then fall back inside its book family.
@@ -113,6 +118,7 @@ internal static class SolverOracle
             {
                 ItemDefinition? pick = ForgeRules.Candidates(recipe.ForgeClass, trayTier, catalog.Items, gear, forge).FirstOrDefault();
                 if (pick == null) return 0;
+                if (commission != null) return pick.Tier;
                 int book = RecipeBooks.CapOf(owner, pick, catalog);
                 if (pick.Tier <= book) return pick.Tier;
                 string key = RecipeBookCatalog.KeyOf(pick);
@@ -130,6 +136,7 @@ internal static class SolverOracle
                 + forge.CapOf(recipe.ForgeClass) - forge.BandOf(recipe.ForgeClass).Max;
             double best = double.NegativeInfinity;
             List<(string ItemId, int Quantity)>? bestTray = null;
+            int fewest = int.MaxValue;
             var counts = new int[stacks.Count];
             void Walk(int index, int pieces)
             {
@@ -138,6 +145,7 @@ internal static class SolverOracle
                     var tray = new List<(string ItemId, int Quantity)>();
                     for (int i = 0; i < counts.Length; i++) if (counts[i] > 0) tray.Add((stacks[i].ItemId, counts[i]));
                     if (!Legal(tray)) return;
+                    fewest = Math.Min(fewest, ForgeRules.Pieces(tray));
                     double value = Value(tray);
                     if (value > best) { best = value; bestTray = tray; }
                     return;
@@ -166,8 +174,17 @@ internal static class SolverOracle
                 log($"MISSED {label} best {Show(bestTray)}");
                 continue;
             }
-            if (frugal) continue; // Frugal means fewest pieces, not best objective
             int planPieces = ForgeRules.Pieces(plan.Inputs);
+            if (frugal)
+            {
+                // Frugal means fewest pieces, not best objective.
+                if (planPieces > fewest)
+                {
+                    wasteful++;
+                    log($"WASTEFUL {label} got {Show(plan.Inputs)}, {fewest} piece(s) are enough");
+                }
+                continue;
+            }
             if (planPieces > ForgeRules.BandFor(forge, recipe.ForgeClass, plan.Inputs, catalog.Items).Max) extras++;
             if (ForgeRules.BandFor(forge, recipe.ForgeClass, plan.Inputs, catalog.Items) != forge.BandOf(recipe.ForgeClass)) lifted++;
             double got = Value(plan.Inputs);
@@ -180,7 +197,7 @@ internal static class SolverOracle
             }
         }
         PlayerDifficulty.Reset();
-        log($"oracle seed {seed}: {ran} cases, illegal {illegal}, missed {missed}, suboptimal {suboptimal} (worst {(gaps.Count > 0 ? gaps.Max() : 0):P2}), extra-piece plans {extras}, lifted-band plans {lifted}");
+        log($"oracle seed {seed}: {ran} cases, illegal {illegal}, missed {missed}, frugal with spare pieces {wasteful}, suboptimal {suboptimal} (worst {(gaps.Count > 0 ? gaps.Max() : 0):P2}), extra-piece plans {extras}, lifted-band plans {lifted}");
         return (ran, illegal, missed, suboptimal);
     }
 

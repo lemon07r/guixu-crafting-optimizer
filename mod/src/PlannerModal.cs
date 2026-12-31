@@ -33,7 +33,7 @@ internal static class PlannerModal
         int maxDistinctSlots,
         int initialTier,
         int toolTier,
-        bool commissioned,
+        CommissionTerms? commission,
         string? preferredOutputId,
         Action<OptimizationPlan>? onApplyToTray = null)
     {
@@ -42,7 +42,7 @@ internal static class PlannerModal
 
         _targetTier = initialTier;
         _selectedIdx = 0;
-        Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commissioned, preferredOutputId, onApplyToTray);
+        Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, onApplyToTray);
         _shell.Show();
     }
 
@@ -69,7 +69,7 @@ internal static class PlannerModal
         CraftingRecipeDefinition recipe,
         int maxDistinctSlots,
         int toolTier,
-        bool commissioned,
+        CommissionTerms? commission,
         string? preferredOutputId,
         Action<OptimizationPlan>? onApplyToTray)
     {
@@ -81,7 +81,7 @@ internal static class PlannerModal
             child.QueueFree();
         }
 
-        void Refresh() => Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commissioned, preferredOutputId, onApplyToTray);
+        void Refresh() => Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, onApplyToTray);
 
         // Controls Bar: Recipe + Grade + Batch + Scope (wrapping HFlowContainer)
         var ctrlRow = ModalShell.MakeFlow(8, 8);
@@ -197,7 +197,7 @@ internal static class PlannerModal
             world, content, recipe, maxDistinctSlots, _targetTier, _batchCount, _scope,
             _targetBias, _targetSpecId,
             ModConfig.Current.MinQualityTarget, ModConfig.Current.MinQualityChancePct,
-            toolTier, commissioned, preferredOutputId);
+            toolTier, commission, preferredOutputId);
 
         if (result.Compatibility.Kind != TargetCompatKind.None && !string.IsNullOrEmpty(result.Compatibility.Message))
         {

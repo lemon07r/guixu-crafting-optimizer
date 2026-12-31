@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.2.0 (game 2.2.3, `bugbeta` branch)
+
+- **Buttons restored**: 2.2.3 changed the crafting rooms, so the optimizer strip was missing from the Forge, Talisman and Array rooms, and the Source button from Refining and Engraving. In Alchemy the strip crowded the game's own buttons and now sits in the room header.
+- **Solver follows the 2.2.3 rules**: fixed wrong product tiers and piece limits, Wonders counted as main materials, trays that could not be placed, wrong recipe-book limits, and Save Mats finding no recipe when one existed.
+- **Checked against brute force**: in 36,000 random small cases there were no illegal trays, no missed recipes, and one result 0.04% below the best.
+- **Less memory**: about 15 MB per solve or less, down from about 100 MB.
+- **Previews and planner**: they respect tool reach and missing recipe books, and the pill preview shows how Fire Control changes the result.
+- **Sourcing** no longer reports a shortage when lower-tier pieces already in the tray block the chosen tier.
+- **Safer settings**: an unreadable `config.json` is kept as `config.json.bad`.
+- Tooling: solver oracle, strict loader check and `tools/verify.sh`.
+
 ## v2.1.6 (game 1.1.1)
 
 - **Discoverable Titles**: Renamed the mod to `炼丹炼器一键配料、配方预览与材料查询｜炼制筹算 / Crafting Optimizer: Auto-Fill & Material Finder` (Chinese first) and rewrote the Workshop intro to lead with concrete features and the `F6` / `F9` hotkeys. No gameplay changes.

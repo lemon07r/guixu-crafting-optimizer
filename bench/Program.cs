@@ -47,6 +47,12 @@ internal static class Program
         var problems = new List<ContentProblem>();
         var catalog = new JsonContentCatalog("content", pck, problems: problems);
         Console.WriteLine($"Loaded content v{catalog.ContentVersion} in {sw.Elapsed.TotalSeconds:F2}s (problems: {problems.Count}).");
+        if (GuixuBench.ConfigCheck.Run() is { } configProblem)
+        {
+            Console.Error.WriteLine("FAIL: " + configProblem);
+            return 1;
+        }
+        Console.WriteLine("PASS: a damaged config.json is backed up, or left in place if the backup fails.");
         Assert(problems.Count == 0, $"Content load had {problems.Count} problem(s)");
 
         var roll = new CharacterRollService(catalog);
@@ -735,7 +741,18 @@ internal static class Program
         Assert(byBook.TargetWarning.Length > 0, $"{bound.Id}: a recipe book limit (cap {bookCap}) must be reported");
         OptimizationPlan weakTool = CraftOptimizer.Optimize(req with { Owner = req.Owner with { PersonId = "npc.bench" } });
         Assert(weakTool.CanCraft && weakTool.ResolvedTier == 2 && weakTool.TargetWarning.Length > 0, $"Tier 1 tool must stop at Tier 2 with a warning, got T{weakTool.ResolvedTier}");
-        Assert(CraftOptimizer.Optimize(req with { Commissioned = true }).ResolvedTier == 5, "Commissions ignore the player's tool");
+        OptimizationPlan hired = CraftOptimizer.Optimize(req with { Commissioned = true, Commission = new CommissionTerms(2, CommissionTerms.MaxTierFor(catalog, 2), null) });
+        Assert(hired.CanCraft && hired.ResolvedTier == 3 && hired.TargetWarning.Length > 0, $"A workshop with a Tier 2 tool stops at Tier 3, got T{hired.ResolvedTier}");
+        foreach (OptimizationRequest closed in new[] { req, req with { TargetTier = 0 }, req with { TargetTier = 0, Frugal = true } })
+        {
+            OptimizationPlan refused = CraftOptimizer.Optimize(closed with { Commissioned = true, Commission = new CommissionTerms(0, 0, null) });
+            Assert(!refused.CanCraft && refused.TargetWarning.Length > 0, "A workshop without a tool must refuse the commission with a note");
+        }
+        PlannerResult hiredPlan = RecipePlannerService.Plan(world, catalog, sword, 6, scope: PlannerScope.TheoreticalAll, toolTier: 5, commission: new CommissionTerms(0, 0, null));
+        Assert(hiredPlan.Entries.Count == 0, "The planner must not offer plans a workshop cannot take");
+        ForgeModelDefinition swordForge = catalog.CraftModel.ForgeOf(sword.CraftDiscipline) ?? catalog.CraftModel.ForgeRules;
+        Assert(hired.Score!.Total == ForgeRules.Score(hired.Inputs, 3, 3, 10, catalog.Items, swordForge, sword.ForgeClass, 0, 0).Total,
+            "With no artisan present the game scores a commission as skill = item tier, aptitude 10");
 
         PlannerResult planned = RecipePlannerService.Plan(world, catalog, sword, 6, targetTier: 5, scope: PlannerScope.TheoreticalAll, toolTier: 1);
         Assert(planned.Entries.Count > 0 && planned.Entries.All(e => !e.CanApplyDirectly || e.Plan.ResolvedTier <= 2), "Planner must not offer a plan above the tool's reach as ready");
