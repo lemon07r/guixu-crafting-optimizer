@@ -4,10 +4,13 @@
 
 - **Buttons restored**: 2.2.3 changed the crafting rooms, so the optimizer strip was missing from the Forge, Talisman and Array rooms, and the Source button from Refining and Engraving. In Alchemy the strip crowded the game's own buttons and now sits in the room header.
 - **Solver follows the 2.2.3 rules**: fixed wrong product tiers and piece limits, Wonders counted as main materials, trays that could not be placed, wrong recipe-book limits, and Save Mats finding no recipe when one existed.
-- **Checked against brute force**: in 36,000 random small cases there were no illegal trays, no missed recipes, and one result 0.04% below the best.
+- **Commissions**: plans and previews use the workshop's tool, tier limit, fee and artisan instead of your own.
+- **Save Mats** adds one piece at a time when the minimum cannot reach the tier, and keeps your chosen mode.
+- **Checked against brute force**: 36,000 random small cases had no illegal trays, no missed recipes, and one result 0.04% below the best. A further 18,000 cases that included commissions had none of these.
 - **Less memory**: about 15 MB per solve or less, down from about 100 MB.
 - **Previews and planner**: they respect tool reach and missing recipe books, and the pill preview shows how Fire Control changes the result.
 - **Sourcing** no longer reports a shortage when lower-tier pieces already in the tray block the chosen tier.
+- Changing a setting updates the open crafting room at once, and leftover ingredients from another recipe no longer skew the forge preview.
 - **Safer settings**: an unreadable `config.json` is kept as `config.json.bad`.
 - Tooling: solver oracle, strict loader check and `tools/verify.sh`.
 
