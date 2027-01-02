@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.3.1 (game 2.3.0, `bugbeta` branch)
+
+- **Can I wear it?** For gear, the planner and the preview now say whether you can wear the result now, need to refine it first, or can't wear it yet, for a self-made and a commissioned piece. The answer comes from the game's own rule, which lets you wear what you made yourself at any grade.
+- **Upgrade route to higher gear**: when a commissioned piece would be too high for your realm, or you aim above your own skill, a hint explains making Tier 1 yourself and paying a forge to upgrade it, with the stones and pieces this takes.
+- **Plan a whole set**: "Reserve This Plan" sets a plan's materials aside. Later plans treat them as used, prices carry on rising from there, and the shopping list holds the total for all reserved plans. Click a reserved plan to release it, for example before you craft it. Reservations last until you close the game.
+- **Waste warning**: a plan with a waste chance of 25% or more now says so, and the preview button shows the waste chance instead of the top-quality chance.
+- **Owned Only** also uses spare materials you own when they raise the quality cheaply, without costing you a batch.
+- **Fixed**: with no crafting skill yet, a Tier 1 plan was marked as not ready although the game lets you make it.
+- **Fixed**: the planner's skill warning showed the craft's Chinese name in English.
+- When your tool can't reach the chosen tier, the planner mentions a better one in the same room.
+
 ## v2.3.0 (game 2.3.0, `bugbeta` branch)
 
 - **`F9` no longer starts a quick load**: the game uses `F9` for quick load too, so sourcing an item also loaded your last quick save. Now the mod keeps the key press when it opens or closes the finder. With no item under the mouse and the finder closed, `F9` quick-loads as usual, even if the planner or settings are open. This also holds if you change either key.

@@ -243,6 +243,11 @@ internal static class CraftingUiPatches
             StrictTargets: ModConfig.Current.StrictTargets) { Commission = commission };
     }
 
+    private static int BestRoomTool(BuildingRoomScene room, WorldSnapshot world, IContentCatalog content, CraftingRecipeDefinition recipe) =>
+        RoomSlotRef?.Invoke(room) is { } facility
+            ? new CraftingService(content).Tools(world, world.PlayerCharacter, facility, recipe).Select(t => t.Tier).DefaultIfEmpty(0).Max()
+            : 0;
+
     private static CommissionTerms? CommissionFor(BuildingRoomScene room, WorldSnapshot world, IContentCatalog content, CraftingRecipeDefinition recipe)
     {
         if (!(RoomCommissionedRef?.Invoke(room) ?? false)) return null;
@@ -1152,7 +1157,7 @@ internal static class CraftingUiPatches
 
         PlannerModal.Show(room, world, content, recipe, slots, ActiveState.TargetTierOverride,
             toolTier, commission, prefPick, (plan, mode) => ApplyPlanToRoom(room, recipe, plan, mode, isAlchemy),
-            () => GodotObject.IsInstanceValid(room) ? RoomContextRef?.Invoke(room).GetActiveWorld() : null);
+            () => GodotObject.IsInstanceValid(room) ? RoomContextRef?.Invoke(room).GetActiveWorld() : null, BestRoomTool(room, world, content, recipe));
     }
 
     /// <summary>Returns why the plan cannot be placed, or an empty string. The tray changes only on success.</summary>

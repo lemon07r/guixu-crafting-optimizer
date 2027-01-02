@@ -138,6 +138,8 @@ internal static class PreviewModal
             UiTextHelper.L($"{rich.Days} 日  ·  当前可用材料可炼 {rich.MaxBatches} 炉（共 {rich.MaxBatchProducts} 件）",
                 $"{rich.Days}d  ·  {rich.MaxBatches} batch(es) craftable ({rich.MaxBatchProducts} units)"));
 
+        foreach (string note in rich.WearNotes) AddInfoLine(note, InkSkin.Rooms.Positive);
+
         // Ingredients summary
         string ingTxt = string.Join(" · ", plan.Inputs.Select(i => $"{UiTextHelper.ItemName(baseReq.Content, i.ItemId)} ×{i.Quantity}"));
         AddKvRow(UiTextHelper.L("用料明细", "Ingredients"), ingTxt);

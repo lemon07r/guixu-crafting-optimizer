@@ -448,6 +448,10 @@ internal static partial class Program
             }
             foreach (string cls in new[] { "sword", "armor", "material_bag" }.Concat(catalog.CraftingRecipes.All.Where(r => r.IsForge && r.CraftDiscipline == "炼丹").Take(2).Select(r => r.ForgeClass)))
             {
+                CraftingRecipeDefinition made = catalog.CraftingRecipes.All.First(r => r.ForgeClass == cls);
+                WorldSnapshot novice = WithPlayer(wide, wide.PlayerCharacter with { Realm = catalog.CultivationModel.Realms[1].Id, Crafts = new CraftState(new Dictionary<string, int>(), new Dictionary<string, int>()) });
+                foreach (ItemDefinition product in new CraftingService(catalog).RecipeProducts(made)) Walk("wear " + cls, WearAdvice.For(novice, catalog, made, product.Id, commissioned: true));
+                foreach (string line in RecipePlannerService.Plan(novice, catalog, made, 6, targetTier: 3, toolTier: 1, roomToolTier: 4).GlobalUnmetRequirements) Check("planner novice", line);
                 foreach (PlannerScope scope in Enum.GetValues<PlannerScope>())
                 {
                     PlannerResult result = RecipePlannerService.Plan(wide, catalog, catalog.CraftingRecipes.All.First(r => r.ForgeClass == cls), 6, targetTier: 2, batchCount: 10, scope: scope, toolTier: 1);
@@ -472,5 +476,109 @@ internal static partial class Program
         if (unknown.Count > 0) Console.WriteLine($"  Not in the game's table as a whole ({unknown.Count}): {string.Join(" / ", unknown.Take(40))}");
         Assert(raw.Count == 0, $"{raw.Count} English texts are wrong");
         Console.WriteLine($"  PASS: {texts} texts, {table.Count} table entries.");
+    }
+
+    private static void VerifyBeginnerAndSetPlanning(IContentCatalog catalog, WorldSnapshot world, WorldCharacter crafter)
+    {
+        Console.WriteLine("\n=== [28] Untrained crafter, wearing the result, waste, reserved plans ===");
+        ModConfig config = ModConfig.Current;
+        bool reveal = config.RevealUndiscoveredSources;
+        CraftingRecipeDefinition sword = catalog.CraftingRecipes.All.First(r => r.ForgeClass == "sword");
+        CraftState Skill(int tier) => new(new Dictionary<string, int> { ["炼器"] = tier }, new Dictionary<string, int>());
+        WorldSnapshot With(int skill, params (string Id, int Qty)[] items) =>
+            WithPlayer(world, crafter with { Crafts = Skill(skill), Possessions = items.Select(i => new ItemStack(i.Id, i.Qty)).ToArray() });
+        const string ore = "item.black_sand_ore";
+        Assert(catalog.Items.Find(ore) != null, "Black Sand Ore must exist");
+
+        PlannedRecipeEntry? untrained = RecipePlannerService.Plan(With(0, (ore, 12)), catalog, sword, 6, targetTier: 1).Entries.FirstOrDefault(e => e.TotalMissingCount == 0);
+        Assert(untrained is { CanApplyDirectly: true } && untrained.UnmetRequirements.Count == 0, "An untrained crafter can make Grade 1, so an owned Grade 1 tray is ready: " + string.Join(" / ", untrained?.UnmetRequirements ?? Array.Empty<string>()));
+        Assert(RecipePlannerService.Plan(With(0, (ore, 12)), catalog, sword, 6, targetTier: 2).GlobalUnmetRequirements.Count > 0, "Grade 2 stays out of reach without skill");
+
+        var service = new CraftingService(catalog);
+        string ProductAt(int tier) => service.RecipeProducts(sword).First(p => p.Tier == tier).Id;
+        WorldCharacter novice = crafter with { Realm = catalog.CultivationModel.Realms[1].Id, Crafts = Skill(1) };
+        WorldSnapshot early = WithPlayer(world, novice);
+        IReadOnlyList<string> Wear(int tier, bool commissioned, int goal = 0, WorldSnapshot? w = null) => WearAdvice.For(w ?? early, catalog, sword, ProductAt(tier), commissioned, goal);
+        Assert(Wear(1, false) is [var fits] && fits.Contains("现在就能穿") && !fits.Contains("委托"), "Gear of the player's own realm: one short line");
+        foreach (int tier in new[] { 2, 3 })
+        {
+            var made = new ItemStack(ProductAt(tier), 1, EntryId: "x", EntryKind: "instance");
+            OvertierVerdict verdict = OvertierGearRules.VerdictOf(novice, made, catalog.Items, catalog.CultivationModel);
+            string expect = verdict switch { OvertierVerdict.NeedsRefining => "需先炼化 10 日", OvertierVerdict.Sealed => "穿不上", OvertierVerdict.ArraysShort => "阵法", _ => "?" };
+            Assert(Wear(tier, true)[0].Contains("自制现在就能穿") && Wear(tier, true)[0].Contains("委托" + expect), $"Grade {tier}: {Wear(tier, true)[0]}, the game says {verdict}");
+            Assert(Wear(tier, true).Count == 2 && Wear(1, false, tier).Count == 2 && Wear(tier, false).Count == 1, $"Grade {tier}: the upgrade route belongs to commissions and to goals above the player's own work");
+            Assert(Wear(tier, true)[1].Contains($"{Enumerable.Range(2, tier - 1).Sum(catalog.Engravings.FeeFor)} 灵石"), $"Grade {tier}: {Wear(tier, true)[1]}");
+        }
+        Assert(Wear(2, true, w: WithPlayer(world, novice with { Realm = catalog.CultivationModel.Realms[3].Id })).Count == 1, "No upgrade hint once the realm covers the grade");
+        Assert(WearAdvice.For(early, catalog, sword, catalog.Items.All.First(d => d.Category == "pill").Id, true).Count == 0, "Only gear is worn");
+
+        // Spare owned filler goes in while it is cheap, and never at the price of a batch.
+        // With shop goods in reach, the other plans buy, so this one is listed by itself.
+        config.RevealUndiscoveredSources = true;
+        int fuller = 0;
+        foreach (CraftingRecipeDefinition r in catalog.CraftingRecipes.All.Where(r => r.CraftDiscipline == "炼器" && r.IsForge && r.ForgeClass.Length > 0))
+        {
+            ForgeModelDefinition forge = catalog.CraftModel.ForgeOf(r.CraftDiscipline)!;
+            string[] cheap = catalog.Items.All.Where(d => d.CanDiscard && d.Tier == 1 && d.Rarity == "common" && ForgeRules.IsMaterial(d, forge)).OrderBy(d => d.BaseValueStones).ThenBy(d => d.Id, StringComparer.Ordinal).Take(4).Select(d => d.Id).ToArray();
+            WorldSnapshot spare = With(1, cheap.Select(id => (id, 4)).ToArray());
+            var request = new OptimizationRequest(World: spare, Owner: spare.PlayerCharacter, Content: catalog, Recipe: r, Placed: Array.Empty<(string, int)>(), MaxDistinctSlots: 6, Mode: OptimizeMode.Balanced, TargetTier: 1, ToolTier: 3);
+            OptimizationPlan thrifty = CraftOptimizer.Optimize(request);
+            PlannedRecipeEntry? ownedOnly = RecipePlannerService.Plan(spare, catalog, r, 6, targetTier: 1, toolTier: 3).Entries.FirstOrDefault(e => e.Label == "仅用现有库存");
+            if (!thrifty.CanCraft || ownedOnly == null) continue;
+            Assert(ownedOnly.TotalMissingCount == 0 && ownedOnly.Plan.ExpectedQuality >= thrifty.ExpectedQuality - 1e-6 && ownedOnly.Plan.MaxBatches >= 1, $"{r.Id}: Owned Only got worse or needs shopping");
+            if (ownedOnly.Plan.ExpectedQuality > thrifty.ExpectedQuality + 0.1) fuller++;
+        }
+        Assert(fuller > 0, "Owned Only must use spare cheap filler");
+
+        int wasteful = 0;
+        foreach (string cls in new[] { "sword", "armor", "helm", "boots" })
+        {
+            if (catalog.CraftingRecipes.All.FirstOrDefault(r => r.ForgeClass == cls) is not { } recipe) continue;
+            foreach (PlannedRecipeEntry e in RecipePlannerService.Plan(With(1, (ore, 30)), catalog, recipe, 6, targetTier: 1).Entries)
+            {
+                bool high = e.Batches.Max(b => b.Plan.WastePct) >= RecipePlannerService.HighWastePct;
+                if (high) wasteful++;
+                Assert(high == e.UnmetRequirements.Any(u => u.Contains("废品率")), $"{cls} {e.Label}: waste {e.Plan.WastePct:0}% and its warning disagree");
+            }
+        }
+        Assert(wasteful > 0, "Suite must reach a wasteful tray");
+
+        // Plans reserved one after another must fit one stock together, and the list must buy exactly the difference.
+        PlanReservations.Clear();
+        ShoppingBasket.Clear();
+        WorldSnapshot stock = With(1, (ore, 10));
+        var alone = RecipePlannerService.Plan(stock, catalog, sword, 6, targetTier: 1);
+        int reserved = 0, overlaps = 0, missing = 0, cost = 0;
+        for (int round = 0; round < 8; round++)
+        {
+            PlannedRecipeEntry? next = RecipePlannerService.Plan(stock, catalog, sword, 6, targetTier: 1).Entries.FirstOrDefault(e => e.IsObtainableNow);
+            if (next == null) break;
+            reserved++;
+            missing += next.TotalMissingCount;
+            cost += next.EstMissingStones;
+            if (next.Ingredients.Any(i => PlanReservations.Taken().ContainsKey(i.ItemId))) overlaps++;
+            PlanReservations.Add(stock, $"#{round}", next.Ingredients);
+        }
+        Dictionary<string, int> taken = PlanReservations.Taken();
+        foreach (var (id, qty) in taken)
+        {
+            ItemAcquisitionSnapshot acq = MaterialSourcingService.InspectAcquisition(stock, catalog, id, true);
+            int own = id == ore ? 10 : 0;
+            Assert(qty <= own + acq.TotalShopStock + acq.OpenGatherStock, $"{reserved} reserved plans use {qty} {id}, only {own}+{acq.TotalShopStock}+{acq.OpenGatherStock} exist");
+        }
+        Assert(missing == taken.Sum(t => Math.Max(0, t.Value - (t.Key == ore ? 10 : 0))), "Reserved plans must buy the total need minus one owned stock");
+        Assert(cost == taken.Sum(t => MaterialSourcingService.EstimateAcquisitionCost(stock, catalog, t.Key, t.Value - (t.Key == ore ? 10 : 0), true)), "Rising prices must carry over from plan to plan");
+        Assert(ShoppingBasket.BuildSummary(stock, catalog).Items.Sum(i => i.Needed) == missing, "The shopping list must add up to the same");
+        Assert(reserved > 1 && overlaps > 0, $"Suite must reserve plans that share a material ({reserved}, {overlaps})");
+        foreach (ReservedPlan plan in PlanReservations.Plans.ToArray()) PlanReservations.Release(plan);
+        Assert(PlanReservations.Plans.Count == 0 && ShoppingBasket.Count == 0, "Releasing takes the plan off the list");
+        string Trays(PlannerResult r) => string.Join(";", r.Entries.Select(e => e.Label + string.Join(",", e.Plan.Inputs) + e.TotalMissingCount));
+        Assert(Trays(RecipePlannerService.Plan(stock, catalog, sword, 6, targetTier: 1)) == Trays(alone), "Releasing restores the first plans");
+        PlanReservations.Add(stock, "x", alone.Entries[0].Ingredients);
+        PlanReservations.EnsureWorld(stock with { WorldId = Guid.NewGuid() });
+        Assert(PlanReservations.Plans.Count == 0, "Another save starts without reservations");
+        ShoppingBasket.Clear();
+        config.RevealUndiscoveredSources = reveal;
+        Console.WriteLine($"  PASS: untrained crafter, wear lines match the game, {fuller} trays filled with spare pieces, {wasteful} wasteful trays marked, {reserved} plans share one stock ({overlaps} overlapping).");
     }
 }

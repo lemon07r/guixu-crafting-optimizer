@@ -202,6 +202,13 @@ public static class ShoppingBasket
 
     public static void Remove(string itemId) => Entries.Remove(itemId);
 
+    public static void Take(string itemId, int qty)
+    {
+        if (!Entries.TryGetValue(itemId, out var cur)) return;
+        if (cur.Qty <= qty) Entries.Remove(itemId);
+        else Entries[itemId] = (cur.Qty - qty, cur.Sources);
+    }
+
     public static void Clear() => Entries.Clear();
 
     public static SourcingSummary BuildSummary(

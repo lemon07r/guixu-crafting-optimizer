@@ -20,6 +20,7 @@ internal static class PlannerModal
     private static string? _targetBias;
     private static string? _targetSpecId;
     private static int _selectedIdx;
+    private static int _roomToolTier;
 
     // A solve takes longer than this, so a frame normally holds one.
     private const double FrameBudgetMs = 8.0;
@@ -42,12 +43,14 @@ internal static class PlannerModal
         CommissionTerms? commission,
         string? preferredOutputId,
         Func<OptimizationPlan, OptimizeMode, string>? onApplyToTray = null,
-        Func<WorldSnapshot?>? liveWorld = null)
+        Func<WorldSnapshot?>? liveWorld = null,
+        int roomToolTier = 0)
     {
         EnsureBuilt(host);
         if (_shell == null) return;
 
         _targetTier = initialTier;
+        _roomToolTier = roomToolTier;
         _selectedIdx = 0;
         Recalculate(host, world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, onApplyToTray, liveWorld);
         _shell.Show();
@@ -105,12 +108,13 @@ internal static class PlannerModal
         world = liveWorld?.Invoke() ?? world;
         _failure = string.Empty;
         ModConfig config = ModConfig.Current;
+        PlanReservations.EnsureWorld(world);
         var (tier, batches, scope, bias, specialty) = (_targetTier, _batchCount, _scope, _targetBias, _targetSpecId);
         Session.Request(
-            (world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, CraftingUiPatches.SettingsRevision, (tier, batches, scope, bias, specialty)),
+            (world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, (CraftingUiPatches.SettingsRevision, PlanReservations.Revision), (tier, batches, scope, bias, specialty)),
             () => RecipePlannerService.PlanSteps(
                 world, content, recipe, maxDistinctSlots, tier, batches, scope, bias, specialty,
-                config.MinQualityTarget, config.MinQualityChancePct, toolTier, commission, preferredOutputId));
+                config.MinQualityTarget, config.MinQualityChancePct, toolTier, commission, preferredOutputId, _roomToolTier));
         _render = () => Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, onApplyToTray, liveWorld);
         if (Session.Running && _tree == null)
         {
@@ -275,6 +279,24 @@ internal static class PlannerModal
             }
         }
 
+        if (PlanReservations.Plans.Count > 0)
+        {
+            var heldRow = ModalShell.MakeFlow(8, 8);
+            body.AddChild(heldRow);
+            var heldLabel = new Label { Text = UiTextHelper.L("已预留（点击释放）：", "Reserved (click to release):"), VerticalAlignment = VerticalAlignment.Center };
+            UiType.Apply(heldLabel, UiType.Tier.Caption);
+            heldLabel.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
+            heldRow.AddChild(heldLabel);
+            foreach (ReservedPlan held in PlanReservations.Plans)
+            {
+                var heldBtn = MakeBtn($"{held.Name} ✕", true);
+                PatchUtil.SetTooltip(heldBtn, UiTextHelper.L("释放此方案", "Release this plan"),
+                    UiTextHelper.L("材料重新可用，并从采购清单中减去。动手炼制此方案前先释放。", "Its materials become available again and leave the shopping list. Release it before you craft it."));
+                heldBtn.Pressed += () => { PlanReservations.Release(held); Refresh(); };
+                heldRow.AddChild(heldBtn);
+            }
+        }
+
         if (Session.Result is not { } result)
         {
             body.AddChild(ModalShell.MakeWrapLabel(
@@ -336,6 +358,11 @@ internal static class PlannerModal
             body.AddChild(ModalShell.MakeWrapLabel(guaranteed, UiType.Tier.Caption, InkSkin.Rooms.Positive));
         }
 
+        foreach (string note in WearAdvice.For(world, content, recipe, sel.Plan.OutputItemId, commission != null, _targetTier))
+        {
+            body.AddChild(ModalShell.MakeWrapLabel(note, UiType.Tier.Caption, InkSkin.Rooms.Positive));
+        }
+
         if (!string.IsNullOrEmpty(sel.MultiBatchNote))
         {
             body.AddChild(ModalShell.MakeWrapLabel(sel.MultiBatchNote, UiType.Tier.Caption, InkSkin.Rooms.Positive));
@@ -392,6 +419,7 @@ internal static class PlannerModal
             };
             foot.AddChild(srcAllBtn);
 
+            // Reserved plans are on the list already, in full; adding only shortages would count owned stock twice.
             var addBasketBtn = MakeBtn(UiTextHelper.L("加入采购清单", "Add Missing to List"), false);
             addBasketBtn.Pressed += () =>
             {
@@ -399,8 +427,27 @@ internal static class PlannerModal
                 foreach (PlannedIngredient i in sel.Ingredients.Where(i => i.MissingQty > 0)) ShoppingBasket.Add(i.ItemId, i.TotalNeed, outName, world);
                 SourcingModal.ShowBasket(host, world, content, Refresh);
             };
-            foot.AddChild(addBasketBtn);
+            if (PlanReservations.Plans.Count == 0) foot.AddChild(addBasketBtn);
+            else addBasketBtn.Free();
         }
+
+        var reserveBtn = MakeBtn(UiTextHelper.L("预留此方案", "Reserve This Plan"), false);
+        PatchUtil.SetTooltip(reserveBtn, UiTextHelper.L("为整套装备统一备料", "Plan a whole set from one stock"),
+            UiTextHelper.L("之后的筹算会把这些材料当作已用掉，并全部列入采购清单（清单会扣除现有库存）。仅本次游戏有效。",
+                "Later plans treat these materials as used, and all of them go on the shopping list, which subtracts what you own. Lasts until you close the game."));
+        reserveBtn.Pressed += () =>
+        {
+            Refresh();
+            if (!ReferenceEquals(Session.Result, result))
+            {
+                _shell?.ShowRefusal(UiTextHelper.L("情况有变，正在重新筹算，请再选一次。", "Something has changed. Planning again; please choose once more."));
+                return;
+            }
+            PlanReservations.Add(world, $"{UiTextHelper.TierName(sel.Plan.ResolvedTier)} {outName} ×{sel.TotalUnits}", sel.Ingredients);
+            _selectedIdx = 0;
+            Refresh();
+        };
+        foot.AddChild(reserveBtn);
 
         if (sel.CanApplyDirectly && onApplyToTray != null)
         {

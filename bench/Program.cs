@@ -123,6 +123,7 @@ internal static partial class Program
         VerifyEnglishText(catalog, world, crafter, pck);
         VerifySaveMatsTies(catalog, crafter);
         VerifyFinalReview(catalog, world, crafter);
+        VerifyBeginnerAndSetPlanning(catalog, world, crafter);
 
         if (_failures > 0)
         {

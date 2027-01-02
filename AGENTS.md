@@ -8,13 +8,14 @@ Harmony code mod for Guixu. Fills crafting trays, plans recipes, previews result
 - `CraftPreviewBuilder.cs`: evaluates a given tray with the same rules and costs.
 - `MaterialValuer.cs`: material cost, protection, reserves, and the per-request cache (`MarketValuationContext`).
 - `RecipePlannerService.cs`, `MaterialSourcingService.cs`: planning beyond owned stock, and where to get materials. `AllocateBatches` is the one source for batch counts, totals, shortages and cost.
+- `WearAdvice.cs`: wear verdict and upgrade hint, straight from the game's `OvertierGearRules`. `PlanReservations.cs`: plans set aside for the session; the planner subtracts them from stock and the shopping list holds their full needs.
 - `TrayBuilder.cs`: lays out a plan and asks the game's `CheckWorkshop` before the room's tray is touched.
 - `PlannerSession.cs`: runs a plan in slices on the UI thread (game caches and translations are not known to be thread-safe) and keeps the window order.
 - `CraftingOptimizerMod.cs`: hotkeys. They act inside the key event (`RightClickBack._Input`), which runs before the game's shortcuts; never poll keys, because the game quick-loads on `F9`.
 - `TreasureBarge.cs`: barge offers. Kept apart because its types do not exist before 2.3.0.
 - `CraftingUiPatches.cs`: every hook on the crafting rooms. The `*Modal.cs` files and `OptimizerPanel.cs` are windows.
 - `bench/SolverOracle.cs`: lists every tray the game accepts for random small inventories and compares the best one with the solver. It works out results, odds, fees and ties itself.
-- `bench/ReviewChecks.cs`: protection, tray restore, hotkeys, sect fields, books, English text and Save Mats ties.
+- `bench/ReviewChecks.cs`: protection, tray restore, hotkeys, sect fields, books, English text, Save Mats ties, wear lines and reserved plans.
 
 ## Changing the solver
 

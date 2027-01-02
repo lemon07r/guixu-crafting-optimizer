@@ -61,7 +61,10 @@ public sealed record RichCraftPreview(
     int RandomSpan,
     IReadOnlyList<int> QualityBands,
     bool HasCraftInsightPromotion,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    public IReadOnlyList<string> WearNotes { get; init; } = Array.Empty<string>();
+}
 
 public static class CraftPreviewBuilder
 {
@@ -447,6 +450,7 @@ public static class CraftPreviewBuilder
 
         var warnings = new List<string>();
         if (!string.IsNullOrEmpty(plan.TargetWarning)) warnings.Add(plan.TargetWarning);
+        if (plan.WastePct >= RecipePlannerService.HighWastePct) warnings.Add(RecipePlannerService.WasteWarning(plan.WastePct));
         if (plan.RawTier > plan.ResolvedTier)
         {
             warnings.Add(UiTextHelper.L(
@@ -491,7 +495,10 @@ public static class CraftPreviewBuilder
             RandomSpan: forge.RandomSpan,
             QualityBands: forge.QualityBands,
             HasCraftInsightPromotion: plan.HasCraftInsightPromotion,
-            Warnings: warnings);
+            Warnings: warnings)
+        {
+            WearNotes = WearAdvice.For(req.World, content, req.Recipe, plan.OutputItemId, req.Commissioned, req.TargetTier)
+        };
     }
 
     public static string BuildPillText(OptimizationPlan plan, OptimizeMode mode, IContentCatalog content)
@@ -509,7 +516,7 @@ public static class CraftPreviewBuilder
         }
 
         string tierPart = plan.ResolvedTier > 0 ? $" {UiTextHelper.TierName(plan.ResolvedTier)}" : "";
-        string qualPart = plan.QualityOdds.Count > 0 ? $" · {UiTextHelper.L($"顶{plan.TopPct:0}%", $"Top {plan.TopPct:0}%")}" : "";
+        string qualPart = plan.QualityOdds.Count > 0 ? $" · {(plan.WastePct >= RecipePlannerService.HighWastePct ? UiTextHelper.L($"废{plan.WastePct:0}%", $"Waste {plan.WastePct:0}%") : UiTextHelper.L($"顶{plan.TopPct:0}%", $"Top {plan.TopPct:0}%"))}" : "";
         string batchPart = plan.MaxBatches > 0 ? $" · ×{plan.MaxBatches}" : "";
         return UiTextHelper.L($"预览:{tierPart}{qualPart}{batchPart}", $"Preview:{tierPart}{qualPart}{batchPart}");
     }

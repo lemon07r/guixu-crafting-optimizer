@@ -2,7 +2,7 @@
 
 Non-cheating crafting quality-of-life and planning mod for **Guixu: Mortal Realm** (only the latest `bugbeta` branch is supported, currently `2.3.0`), supporting **Alchemy (炼丹)**, **Artificing (炼器)**, **Talismans (符箓)**, **Arrays (阵法)**, **Gear Refining (重炼)**, **Engraving (刻纹)**, and **Cave Facility Upgrades (洞府升级)**.
 
-## Features (v2.3.0)
+## Features (v2.3.1)
 
 - **4 Direct Optimization Modes (+ Vanilla), Orthogonal to Save Mats:**
   - **Economy (省料):** Minimum market-aware cost for the exact target grade (exploits mixed-grade combinations like G4+G1 for G2 whenever game rules allow, jointly solves multi-`tier=true` slots for Talismans/Meals, and handles Batch/0-fill-slot recipes).
@@ -14,6 +14,8 @@ Non-cheating crafting quality-of-life and planning mod for **Guixu: Mortal Realm
 - **Inventory-Independent Recipe Planner (`Plan / 筹算`):**
   - Plan optimal Economy / Balanced / Quality / Profit recipes and worthwhile alternatives even for materials you do not own yet.
   - **Obtainable Now** respects realistic vendor/gather stock and lets acquisition costs influence ingredient selection; all batches draw from one stock, and the plan says how many it covers. Gathered materials count only once appraised (2.3.0); shop goods always count, because buying identifies them. Also offers **All Catalog** exploration, 2nd-line affixes & regional prefixes with live compatibility checks (`Auto-Synergy` vs `Incompatible`), and one-click fill when owned. The game's own rules check a plan before it is placed; if it is refused, the old tray stays. Applying replaces the whole tray, including what you placed by hand.
+  - **Whole sets:** *Reserve This Plan* sets a plan's materials aside for the session, so later plans treat them as used and the shopping list adds up. Release a plan before crafting it.
+  - **Wearable now?** Gear plans and previews apply the game's over-grade rule to self-made and commissioned pieces, and point out the Tier 1 plus forge upgrade route when it gets around that rule. Plans with a high waste chance carry a warning.
 - **Rich Outcome Previews & Equipped Gear Comparison (`Preview / 预览`):**
   - Switch between **Placed Tray** and **Proposed Plan** with vanilla-style details: guaranteed stats/ranges/consumable scaling, exact quality & random line probabilities, equipped gear comparison (`GearReadout.Against`), expected sale/profit, and collapsible `ForgeScore` breakdown.
   - Compare all 4 modes side-by-side and apply with one click.
