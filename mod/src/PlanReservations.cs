@@ -2,45 +2,48 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Xgame.Application.Contracts;
+using Xgame.Application.Modding;
 using Xgame.Domain.World;
 
 namespace CraftingOptimizer;
 
-public sealed record ReservedPlan(string Name, IReadOnlyList<(string ItemId, int Quantity)> Needs);
+/// <summary>A plan's product and materials. The name is worked out when shown, so it follows the language.</summary>
+public sealed record SavedPlan(string ItemId, string RecipeName, int Tier, int Units, IReadOnlyList<(string ItemId, int Quantity)> Needs)
+{
+    public string Name(IContentCatalog content) =>
+        $"{UiTextHelper.TierName(Tier)} {(ItemId.Length > 0 ? UiTextHelper.ItemName(content, ItemId) : UiTextHelper.T(RecipeName))} ×{Units}";
+
+    public static SavedPlan Of(PlannedRecipeEntry entry, string recipeName, bool onlyShort = false) => new(
+        entry.Plan.OutputItemId ?? string.Empty, recipeName, entry.Plan.ResolvedTier, entry.TotalUnits,
+        entry.Ingredients.Where(i => !onlyShort || i.MissingQty > 0).Select(i => (i.ItemId, i.TotalNeed)).ToArray());
+}
 
 /// <summary>
 /// Plans set aside for this session, so that the next plan treats their materials as taken. Nothing in the game changes.
-/// Their full needs go on the shopping list, which subtracts owned stock once.
+/// The shopping list adds their needs when it is built, so the two cannot drift apart.
 /// </summary>
 public static class PlanReservations
 {
-    private static Guid _worldId;
-    private static readonly List<ReservedPlan> Entries = new();
+    private static readonly List<SavedPlan> Entries = new();
 
     public static int Revision { get; private set; }
 
-    public static IReadOnlyList<ReservedPlan> Plans => Entries;
+    public static IReadOnlyList<SavedPlan> Plans => Entries;
 
-    public static void EnsureWorld(WorldSnapshot world)
+    public static void Add(WorldSnapshot world, SavedPlan plan)
     {
-        if (_worldId != world.WorldId) Clear();
-        _worldId = world.WorldId;
-    }
-
-    public static void Add(WorldSnapshot world, string name, IEnumerable<PlannedIngredient> ingredients)
-    {
-        EnsureWorld(world);
-        var plan = new ReservedPlan(name, ingredients.Select(i => (i.ItemId, i.TotalNeed)).ToArray());
+        ShoppingBasket.EnsureWorld(world);
+        ShoppingBasket.Unlist(plan);
         Entries.Add(plan);
         Revision++;
-        foreach (var (id, qty) in plan.Needs) ShoppingBasket.Add(id, qty, name, world);
     }
 
-    public static void Release(ReservedPlan plan)
+    public static void Release(SavedPlan plan)
     {
-        if (!Entries.Remove(plan)) return;
+        int at = Entries.FindIndex(p => ReferenceEquals(p, plan));
+        if (at < 0) return;
+        Entries.RemoveAt(at);
         Revision++;
-        foreach (var (id, qty) in plan.Needs) ShoppingBasket.Take(id, qty);
     }
 
     public static void Clear()
@@ -52,4 +55,11 @@ public static class PlanReservations
 
     public static Dictionary<string, int> Taken() => Entries.SelectMany(p => p.Needs)
         .GroupBy(n => n.ItemId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Sum(n => n.Quantity), StringComparer.Ordinal);
+
+    /// <summary>Loading a save, also an earlier one of the same world, drops the reservations and the shopping list.</summary>
+    public static void WatchTimeline()
+    {
+        ModApi.Events.WorldLoaded += _ => ShoppingBasket.Forget();
+        ModApi.Events.WorldUnloaded += _ => ShoppingBasket.Forget();
+    }
 }

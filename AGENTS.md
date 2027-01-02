@@ -8,7 +8,7 @@ Harmony code mod for Guixu. Fills crafting trays, plans recipes, previews result
 - `CraftPreviewBuilder.cs`: evaluates a given tray with the same rules and costs.
 - `MaterialValuer.cs`: material cost, protection, reserves, and the per-request cache (`MarketValuationContext`).
 - `RecipePlannerService.cs`, `MaterialSourcingService.cs`: planning beyond owned stock, and where to get materials. `AllocateBatches` is the one source for batch counts, totals, shortages and cost.
-- `WearAdvice.cs`: wear verdict and upgrade hint, straight from the game's `OvertierGearRules`. `PlanReservations.cs`: plans set aside for the session; the planner subtracts them from stock and the shopping list holds their full needs.
+- `WearAdvice.cs`: wear verdict and upgrade hint, straight from the game's `OvertierGearRules`. `PlanReservations.cs`: plans set aside for the session; the planner subtracts them from stock, and the shopping list adds their needs when it is built. Both are dropped on `WorldLoaded`/`WorldUnloaded` and when the world or the player changes.
 - `TrayBuilder.cs`: lays out a plan and asks the game's `CheckWorkshop` before the room's tray is touched.
 - `PlannerSession.cs`: runs a plan in slices on the UI thread (game caches and translations are not known to be thread-safe) and keeps the window order.
 - `CraftingOptimizerMod.cs`: hotkeys. They act inside the key event (`RightClickBack._Input`), which runs before the game's shortcuts; never poll keys, because the game quick-loads on `F9`.

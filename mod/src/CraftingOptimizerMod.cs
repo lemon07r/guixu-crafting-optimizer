@@ -51,6 +51,15 @@ public sealed class CraftingOptimizerMod
             AccessTools.Method(typeof(ScreenRouter), nameof(ScreenRouter.Navigate), new[] { typeof(ScreenId) }),
             typeof(CraftingOptimizerMod), prefix: nameof(BeforeScreenNavigate));
 
+        try
+        {
+            PlanReservations.WatchTimeline();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("GUIXU_CRAFTING_OPT_TIMELINE_ERR: " + ex.Message);
+        }
+
         Console.WriteLine("GUIXU_CRAFTING_OPT_READY: crafting.optimizer");
     }
 

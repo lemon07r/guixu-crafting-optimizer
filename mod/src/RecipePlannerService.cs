@@ -29,7 +29,11 @@ public sealed record PlannedIngredient(
     int EstAcquisitionStones,
     bool IsObtainableNow,
     int Reserve = 0,
-    bool Named = true);
+    bool Named = true)
+{
+    /// <summary>What reserved plans still have to buy of this item, before this plan.</summary>
+    public int ReservedShort { get; init; }
+}
 
 public sealed record PlannedBatch(OptimizationPlan Plan, int Count);
 
@@ -126,8 +130,11 @@ public static class RecipePlannerService
             if (s.Quantity > 0 && ItemOperations.CountsById(s)) ownedMap[s.ItemId] = ownedMap.GetValueOrDefault(s.ItemId) + s.Quantity;
         }
 
-        PlanReservations.EnsureWorld(world);
+        ShoppingBasket.EnsureWorld(world);
         Dictionary<string, int> taken = PlanReservations.Taken();
+        // What reserved plans still have to get themselves. They buy first, and fill the reserve.
+        int ReservedShort(string id) => taken.TryGetValue(id, out int held)
+            ? Math.Max(0, held + ModConfig.Current.GetReserveFor(id) - ownedMap.GetValueOrDefault(id)) : 0;
 
         int theoreticalStockPerItem = Math.Max(20, forge.CapOf(recipe.ForgeClass) * batchCount);
         var virtualStacks = new List<ItemStack>();
@@ -158,14 +165,17 @@ public static class RecipePlannerService
             int gatherStock = known ? acq.OpenGatherStock : 0;
             int externalStock = acq.TotalShopStock + gatherStock;
 
-            if (acq.TotalShopStock > 0 && acq.BestUnitBuyPrice < int.MaxValue)
+            int before = ReservedShort(item.Id);
+            if (MaterialSourcingService.PoolAfter(acq, before) is { } bestPool)
             {
-                ShopOffer bestPool = acq.KnownPools[0];
+                int unitPrice = before == 0 ? acq.BestUnitBuyPrice
+                    : MaterialSourcingService.EstimateAcquisitionCost(world, content, item.Id, before + 1, revealAll)
+                        - MaterialSourcingService.EstimateAcquisitionCost(world, content, item.Id, before, revealAll);
                 double tpAmortized = bestPool.TeleportAvailable ? bestPool.TeleportCostStones / Math.Max(1.0, Math.Min(bestPool.Stock, 5)) : 0.0;
                 double travelPenalty = bestPool.BestTotalDays * 2.0;
-                missingCostMap[item.Id] = acq.BestUnitBuyPrice + tpAmortized + travelPenalty;
+                missingCostMap[item.Id] = unitPrice + tpAmortized + travelPenalty;
             }
-            else if (gatherStock > 0)
+            else if (externalStock > before)
             {
                 missingCostMap[item.Id] = Math.Max(1.0, MarketRules.BuyPrice(item, content.EconomyModel) * 1.15);
             }
@@ -247,30 +257,44 @@ public static class RecipePlannerService
             MarketContext: marketCtx) { Commission = commission };
 
         // Sect fields share one contribution balance, so what each material could get alone is not what a run can get.
-        IEnumerable<(string ItemId, int Quantity)> WithTaken(IEnumerable<(string ItemId, int Quantity)> needs) =>
-            taken.Count == 0 ? needs : needs.Concat(taken.Select(t => (ItemId: t.Key, Quantity: t.Value)))
-                .GroupBy(x => x.ItemId, StringComparer.Ordinal).Select(g => (g.Key, g.Sum(x => x.Quantity)));
-        bool SectPays(IEnumerable<(string ItemId, int Quantity)> needs)
+        // Reserved plans spend what they really gather, and no more; one that cannot be completed must not block other recipes.
+        Dictionary<string, int> DaysAfterReserved(IReadOnlySet<string> usedHere)
         {
             var days = new Dictionary<string, int>(StringComparer.Ordinal);
-            return WithTaken(needs).All(x => unknown.Contains(x.ItemId) || MaterialSourcingService.TakeSectStock(
+            foreach (string id in taken.Keys.Where(id => !usedHere.Contains(id) && GameCompat.Knows(world, content, id)))
+            {
+                MaterialSourcingService.TakeSectStock(MaterialSourcingService.InspectAcquisition(world, content, id, revealAll), ReservedShort(id), days);
+            }
+            return days;
+        }
+        bool SectPays(IEnumerable<(string ItemId, int Quantity)> needs)
+        {
+            var all = needs.ToList();
+            Dictionary<string, int> days = DaysAfterReserved(all.Select(x => x.ItemId).ToHashSet(StringComparer.Ordinal));
+            return all.All(x => unknown.Contains(x.ItemId) || MaterialSourcingService.TakeSectStock(
                 MaterialSourcingService.InspectAcquisition(world, content, x.ItemId, revealAll),
-                Math.Max(0, x.Quantity + ModConfig.Current.GetReserveFor(x.ItemId) - ownedMap.GetValueOrDefault(x.ItemId)), days));
+                Math.Max(0, x.Quantity + taken.GetValueOrDefault(x.ItemId) + ModConfig.Current.GetReserveFor(x.ItemId) - ownedMap.GetValueOrDefault(x.ItemId)), days));
         }
 
         var entries = new List<PlannedRecipeEntry>();
         var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
 
-        IEnumerable<PlannerResult?> TryAddEntry(string label, OptimizationRequest req, OptimizationPlan? solved = null)
+        IEnumerable<PlannerResult?> Allocate(OptimizationRequest req, OptimizationPlan plan, List<PlannedBatch> into)
+        {
+            if (!plan.CanCraft || plan.Inputs.Count == 0) yield break;
+            foreach (PlannedBatch? batch in AllocateBatches(req, plan, batchCount, scope == PlannerScope.ObtainableNow ? SectPays : null))
+            {
+                if (batch == null) yield return null; else into.Add(batch);
+            }
+        }
+
+        IEnumerable<PlannerResult?> TryAddEntry(string label, OptimizationRequest req, OptimizationPlan? solved = null, List<PlannedBatch>? allocated = null)
         {
             OptimizationPlan plan = solved ?? CraftOptimizer.Optimize(req);
             yield return null;
             if (!plan.CanCraft || plan.Inputs.Count == 0) yield break;
-            var batches = new List<PlannedBatch>();
-            foreach (PlannedBatch? batch in AllocateBatches(req, plan, batchCount, scope == PlannerScope.ObtainableNow ? SectPays : null))
-            {
-                if (batch == null) yield return null; else batches.Add(batch);
-            }
+            List<PlannedBatch> batches = allocated ?? new List<PlannedBatch>();
+            if (allocated == null) foreach (PlannerResult? step in Allocate(req, plan, batches)) yield return step;
             int planned = batches.Sum(b => b.Count);
             if (planned == 0) yield break;
             plan = batches[0].Plan;
@@ -282,14 +306,8 @@ public static class RecipePlannerService
             int estMissingStones = 0;
             bool allObtainable = true;
             var unmet = new List<string>(globalUnmet);
-            var sectDays = new Dictionary<string, int>(StringComparer.Ordinal);
             bool sectShort = false;
-            var used = batches.SelectMany(b => b.Plan.Inputs.Select(i => i.ItemId)).ToHashSet(StringComparer.Ordinal);
-            foreach (var (id, qty) in taken.Where(t => !used.Contains(t.Key) && !unknown.Contains(t.Key)))
-            {
-                MaterialSourcingService.TakeSectStock(MaterialSourcingService.InspectAcquisition(world, content, id, revealAll),
-                    Math.Max(0, qty + ModConfig.Current.GetReserveFor(id) - ownedMap.GetValueOrDefault(id)), sectDays);
-            }
+            Dictionary<string, int> sectDays = DaysAfterReserved(batches.SelectMany(b => b.Plan.Inputs.Select(i => i.ItemId)).ToHashSet(StringComparer.Ordinal));
 
             foreach (var g in batches.SelectMany(b => b.Plan.Inputs.Select(i => (i.ItemId, Quantity: i.Quantity * b.Count))).GroupBy(i => i.ItemId, StringComparer.Ordinal))
             {
@@ -298,10 +316,9 @@ public static class RecipePlannerService
                 int ownedUsable = ownedUsableMap.GetValueOrDefault(itemId);
                 int reserve = ModConfig.Current.GetReserveFor(itemId);
                 // The reserve has to be filled first when less than it is owned.
-                int beforeThis = Math.Max(0, taken.GetValueOrDefault(itemId) + reserve - ownedMap.GetValueOrDefault(itemId));
+                int beforeThis = ReservedShort(itemId);
                 int toBuy = Math.Max(0, totalNeed + taken.GetValueOrDefault(itemId) + reserve - ownedMap.GetValueOrDefault(itemId));
-                // Reserved plans buy first, and fill the reserve.
-                int miss = taken.ContainsKey(itemId) ? toBuy - beforeThis : toBuy;
+                int miss = toBuy - beforeThis;
                 bool obt = realAvailMap.GetValueOrDefault(itemId) >= totalNeed;
                 if (obt && !unknown.Contains(itemId) && !MaterialSourcingService.TakeSectStock(MaterialSourcingService.InspectAcquisition(world, content, itemId, revealAll), toBuy, sectDays))
                 {
@@ -311,7 +328,7 @@ public static class RecipePlannerService
                 if (!obt) allObtainable = false;
 
                 int estCost = MaterialSourcingService.EstimateAcquisitionCost(world, content, itemId, toBuy, revealAll)
-                    - MaterialSourcingService.EstimateAcquisitionCost(world, content, itemId, toBuy - miss, revealAll);
+                    - MaterialSourcingService.EstimateAcquisitionCost(world, content, itemId, beforeThis, revealAll);
                 totalMissing += miss;
                 estMissingStones += estCost;
 
@@ -326,7 +343,7 @@ public static class RecipePlannerService
                     estCost,
                     obt,
                     reserve,
-                    UiTextHelper.IsNamed(world, content, itemId)));
+                    UiTextHelper.IsNamed(world, content, itemId)) { ReservedShort = beforeThis });
             }
 
             if (!allObtainable)
@@ -376,8 +393,10 @@ public static class RecipePlannerService
         OptimizationRequest fullerReq = ownedReq with { Mode = OptimizeMode.Quality };
         OptimizationPlan fuller = CraftOptimizer.Optimize(fullerReq);
         yield return null;
-        bool useFuller = IsWorthFilling(owned, fuller, batchCount);
-        foreach (PlannerResult? step in TryAddEntry(UiTextHelper.L("仅用现有库存", "Owned Only"), useFuller ? fullerReq : ownedReq, useFuller ? fuller : owned)) yield return step;
+        List<PlannedBatch> ownedRun = new(), fullerRun = new();
+        foreach (PlannerResult? step in Allocate(ownedReq, owned, ownedRun).Concat(Allocate(fullerReq, fuller, fullerRun))) yield return step;
+        bool useFuller = IsWorthFilling(ownedRun, fullerRun);
+        foreach (PlannerResult? step in TryAddEntry(UiTextHelper.L("仅用现有库存", "Owned Only"), useFuller ? fullerReq : ownedReq, useFuller ? fuller : owned, useFuller ? fullerRun : ownedRun)) yield return step;
         foreach (PlannerResult? step in TryAddEntry(UiTextHelper.L("省料均衡", "Frugal Balanced"), MakeReq(OptimizeMode.Balanced, frugal: true))) yield return step;
 
         if (string.IsNullOrEmpty(targetSpecialtyItemId) && string.IsNullOrEmpty(targetStatBias))
@@ -406,12 +425,19 @@ public static class RecipePlannerService
     // Cheap filler raises a small tray a full grade or more for about a third of its value; dear pieces cost several times as much.
     private const double CheapFillLimit = 1.5;
 
-    private static bool IsWorthFilling(OptimizationPlan plan, OptimizationPlan fuller, int batchCount) =>
-        plan.CanCraft && fuller.CanCraft
-        && fuller.OutputItemId == plan.OutputItemId && fuller.ResolvedTier == plan.ResolvedTier
-        && fuller.ExpectedQuality > plan.ExpectedQuality && fuller.TotalEffectiveCost <= plan.TotalEffectiveCost * CheapFillLimit
-        && fuller.MaxBatches >= Math.Min(batchCount, plan.MaxBatches)
-        && (fuller.TargetAffixSatisfied || !plan.TargetAffixSatisfied) && (fuller.TargetSpecialtySatisfied || !plan.TargetSpecialtySatisfied);
+    /// <summary>Compares whole runs: a fuller first tray can leave too little for the later ones.</summary>
+    internal static bool IsWorthFilling(IReadOnlyList<PlannedBatch> run, IReadOnlyList<PlannedBatch> fuller)
+    {
+        if (run.Count == 0 || fuller.Count == 0) return false;
+        OptimizationPlan plan = run[0].Plan, other = fuller[0].Plan;
+        double Total(IReadOnlyList<PlannedBatch> batches, Func<OptimizationPlan, double> value) => batches.Sum(b => b.Count * value(b.Plan));
+        return other.OutputItemId == plan.OutputItemId && other.ResolvedTier == plan.ResolvedTier
+            && fuller.Sum(b => b.Count) >= run.Sum(b => b.Count)
+            && Total(fuller, p => p.ExpectedQuality) > Total(run, p => p.ExpectedQuality)
+            && Total(fuller, p => p.TotalEffectiveCost) <= Total(run, p => p.TotalEffectiveCost) * CheapFillLimit
+            && (fuller.All(b => b.Plan.TargetAffixSatisfied) || !run.All(b => b.Plan.TargetAffixSatisfied))
+            && (fuller.All(b => b.Plan.TargetSpecialtySatisfied) || !run.All(b => b.Plan.TargetSpecialtySatisfied));
+    }
 
     private static IReadOnlyList<ItemStack> Without(IReadOnlyList<ItemStack> stacks, IReadOnlyDictionary<string, int> taken)
     {

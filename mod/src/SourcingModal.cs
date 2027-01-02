@@ -171,7 +171,7 @@ internal static class SourcingModal
             };
             actRow.AddChild(subBtn);
 
-            if (ShoppingBasket.Count > 0)
+            if (ShoppingBasket.HasOwnEntries)
             {
                 var clearBtn = MakeBtn(UiTextHelper.L("清空清单", "Clear List"), false);
                 clearBtn.Pressed += () =>
@@ -181,6 +181,14 @@ internal static class SourcingModal
                 };
                 actRow.AddChild(clearBtn);
             }
+        }
+
+        if (_tabIndex == 1 && PlanReservations.Plans.Count > 0)
+        {
+            body.AddChild(ModalShell.MakeWrapLabel(
+                UiTextHelper.L($"含 {PlanReservations.Plans.Count} 个已预留方案的材料；要减去，请在筹算窗口释放方案。",
+                    $"Includes materials for {PlanReservations.Plans.Count} reserved plan(s). To take them off, release the plans in the planner."),
+                UiType.Tier.Caption, InkSkin.Rooms.Muted));
         }
 
         if (!string.IsNullOrEmpty(_copiedNote))
@@ -343,7 +351,7 @@ internal static class SourcingModal
             };
             ctrlFlow.AddChild(protBtn);
 
-            if (_tabIndex == 1)
+            if (_tabIndex == 1 && ShoppingBasket.IsOwnEntry(item.ItemId))
             {
                 var remBtn = MakeBtn(UiTextHelper.L("移出", "Remove"), false);
                 remBtn.Pressed += () =>
@@ -353,7 +361,7 @@ internal static class SourcingModal
                 };
                 ctrlFlow.AddChild(remBtn);
             }
-            else
+            else if (_tabIndex == 0)
             {
                 int addQty = item.Needed > 0 ? item.Needed : 1;
                 var addBasketBtn = MakeBtn(UiTextHelper.L("+清单", "+List"), false);

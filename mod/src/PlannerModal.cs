@@ -108,7 +108,7 @@ internal static class PlannerModal
         world = liveWorld?.Invoke() ?? world;
         _failure = string.Empty;
         ModConfig config = ModConfig.Current;
-        PlanReservations.EnsureWorld(world);
+        ShoppingBasket.EnsureWorld(world);
         var (tier, batches, scope, bias, specialty) = (_targetTier, _batchCount, _scope, _targetBias, _targetSpecId);
         Session.Request(
             (world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, (CraftingUiPatches.SettingsRevision, PlanReservations.Revision), (tier, batches, scope, bias, specialty)),
@@ -287,9 +287,9 @@ internal static class PlannerModal
             UiType.Apply(heldLabel, UiType.Tier.Caption);
             heldLabel.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
             heldRow.AddChild(heldLabel);
-            foreach (ReservedPlan held in PlanReservations.Plans)
+            foreach (SavedPlan held in PlanReservations.Plans)
             {
-                var heldBtn = MakeBtn($"{held.Name} ✕", true);
+                var heldBtn = MakeBtn($"{held.Name(content)} ✕", true);
                 PatchUtil.SetTooltip(heldBtn, UiTextHelper.L("释放此方案", "Release this plan"),
                     UiTextHelper.L("材料重新可用，并从采购清单中减去。动手炼制此方案前先释放。", "Its materials become available again and leave the shopping list. Release it before you craft it."));
                 heldBtn.Pressed += () => { PlanReservations.Release(held); Refresh(); };
@@ -387,12 +387,21 @@ internal static class PlannerModal
 
             var srcBtn = MakeBtn(UiTextHelper.L("寻材", "Source"), false);
             srcBtn.CustomMinimumSize = new Vector2(96f, 44f);
+            int sourceQty = ing.MissingQty > 0 ? ing.MissingQty + ing.ReservedShort : 1;
             srcBtn.Pressed += () =>
             {
-                var single = MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, Math.Max(1, ing.MissingQty), ModConfig.Current.SourcingSortMode);
-                SourcingModal.Show(host, world, content, single, Refresh, s => MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, Math.Max(1, ing.MissingQty), s));
+                var single = MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, sourceQty, ModConfig.Current.SourcingSortMode);
+                SourcingModal.Show(host, world, content, single, Refresh, s => MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, sourceQty, s));
             };
             row.AddChild(srcBtn);
+        }
+
+        if (sel.Ingredients.Any(i => i.MissingQty > 0 && i.ReservedShort > 0))
+        {
+            body.AddChild(ModalShell.MakeWrapLabel(
+                UiTextHelper.L("这里的缺量与灵石只算本方案；寻材路线会连同已预留方案所需的相同材料一起计算。",
+                    "Missing amounts and stones here are for this plan only. Source also covers what reserved plans need of the same materials."),
+                UiType.Tier.Caption, InkSkin.Rooms.Muted));
         }
 
         foreach (string u in sel.UnmetRequirements)
@@ -408,7 +417,7 @@ internal static class PlannerModal
         {
             var missingReqs = sel.Ingredients
                 .Where(i => i.MissingQty > 0)
-                .Select(i => new MissingRequirement(i.ItemName, i.Tier, i.MissingQty, new[] { i.ItemId }, false))
+                .Select(i => new MissingRequirement(i.ItemName, i.Tier, i.MissingQty + i.ReservedShort, new[] { i.ItemId }, false))
                 .ToList();
 
             var srcAllBtn = MakeBtn(UiTextHelper.L($"一键寻缺料 (约 {sel.EstMissingStones} 灵石)", $"Source Missing (~{sel.EstMissingStones}s)"), true);
@@ -419,16 +428,14 @@ internal static class PlannerModal
             };
             foot.AddChild(srcAllBtn);
 
-            // Reserved plans are on the list already, in full; adding only shortages would count owned stock twice.
             var addBasketBtn = MakeBtn(UiTextHelper.L("加入采购清单", "Add Missing to List"), false);
             addBasketBtn.Pressed += () =>
             {
                 // The list subtracts owned stock itself.
-                foreach (PlannedIngredient i in sel.Ingredients.Where(i => i.MissingQty > 0)) ShoppingBasket.Add(i.ItemId, i.TotalNeed, outName, world);
+                ShoppingBasket.AddPlan(world, SavedPlan.Of(sel, recipe.DisplayName, onlyShort: true));
                 SourcingModal.ShowBasket(host, world, content, Refresh);
             };
-            if (PlanReservations.Plans.Count == 0) foot.AddChild(addBasketBtn);
-            else addBasketBtn.Free();
+            foot.AddChild(addBasketBtn);
         }
 
         var reserveBtn = MakeBtn(UiTextHelper.L("预留此方案", "Reserve This Plan"), false);
@@ -443,7 +450,7 @@ internal static class PlannerModal
                 _shell?.ShowRefusal(UiTextHelper.L("情况有变，正在重新筹算，请再选一次。", "Something has changed. Planning again; please choose once more."));
                 return;
             }
-            PlanReservations.Add(world, $"{UiTextHelper.TierName(sel.Plan.ResolvedTier)} {outName} ×{sel.TotalUnits}", sel.Ingredients);
+            PlanReservations.Add(world, SavedPlan.Of(sel, recipe.DisplayName));
             _selectedIdx = 0;
             Refresh();
         };

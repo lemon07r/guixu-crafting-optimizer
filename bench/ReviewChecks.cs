@@ -134,6 +134,7 @@ internal static partial class Program
         WorldSnapshot wide = WithPlayer(world, crafter with { Possessions = Array.Empty<ItemStack>(), Crafts = new CraftState(new Dictionary<string, int> { ["炼丹"] = 5, ["炼器"] = 5, ["符箓"] = 5, ["阵法"] = 5, ["灵植"] = 9, ["灵矿"] = 9 }, new Dictionary<string, int>()) })
             with { CountyIds = catalog.LocationInteriors.Select(i => CountyRef.Of(i.LocationId)).OfType<string>().Distinct().ToArray() };
         int shared = 0, warned = 0;
+        bool charged = false;
         foreach (string org in new[] { "org.danxia" }.Concat(wide.Organizations!.Select(o => o.Id)).Distinct())
         {
             if (shared >= 5) break;
@@ -155,12 +156,25 @@ internal static partial class Program
                     var days = new Dictionary<string, int>();
                     bool paid = e.Ingredients.All(i => !GameCompat.Knows(poor, catalog, i.ItemId) || MaterialSourcingService.TakeSectStock(MaterialSourcingService.InspectAcquisition(poor, catalog, i.ItemId, true), i.MissingQty, days));
                     if (paid) shared++; else warned++;
+                    if (paid && !charged && e.Ingredients.Any(i => fields.Contains(i.ItemId) && i.MissingQty > 0))
+                    {
+                        // Contribution that a reserved plan spends is gone for the next one.
+                        charged = true;
+                        PlanReservations.Add(poor, SavedPlan.Of(e, r.DisplayName));
+                        foreach (PlannedRecipeEntry next in RecipePlannerService.Plan(poor, catalog, r, 6, targetTier: 1, batchCount: 99, toolTier: 5).Entries.Where(n => n.IsObtainableNow))
+                        {
+                            var both = e.Ingredients.Concat(next.Ingredients).GroupBy(i => i.ItemId).Select(g => (g.Key, Qty: g.Sum(i => i.TotalNeed)));
+                            var spent = new Dictionary<string, int>();
+                            Assert(both.All(b => MaterialSourcingService.TakeSectStock(MaterialSourcingService.InspectAcquisition(poor, catalog, b.Key, true), b.Qty, spent)), $"{r.Id} {next.Label}: does not fit beside the reserved plan");
+                        }
+                        ShoppingBasket.Forget();
+                    }
                     Assert(paid || (e.BatchCount == 1 && !e.IsObtainableNow), $"{r.Id} {e.Label}: {e.BatchCount} batches planned, but contribution does not pay for them");
                 }
             }
         }
         ModConfig.Current.RevealUndiscoveredSources = reveal;
-        Assert(shared > 0, "Suite must plan from sect fields");
+        Assert(shared > 0 && charged, "Suite must plan from sect fields");
         Console.WriteLine($"  PASS: {maskedLines} hidden names, {shared} plans within contribution, {warned} single batches marked as not payable.");
     }
 
@@ -506,7 +520,9 @@ internal static partial class Program
             OvertierVerdict verdict = OvertierGearRules.VerdictOf(novice, made, catalog.Items, catalog.CultivationModel);
             string expect = verdict switch { OvertierVerdict.NeedsRefining => "需先炼化 10 日", OvertierVerdict.Sealed => "穿不上", OvertierVerdict.ArraysShort => "阵法", _ => "?" };
             Assert(Wear(tier, true)[0].Contains("自制现在就能穿") && Wear(tier, true)[0].Contains("委托" + expect), $"Grade {tier}: {Wear(tier, true)[0]}, the game says {verdict}");
-            Assert(Wear(tier, true).Count == 2 && Wear(1, false, tier).Count == 2 && Wear(tier, false).Count == 1, $"Grade {tier}: the upgrade route belongs to commissions and to goals above the player's own work");
+            Assert(Wear(tier, true).Count == 2 && Wear(1, false, tier).Count == 2 && Wear(tier, false).Count == 2, $"Grade {tier}: the upgrade route belongs to commissions and to grades above the player's real skill, also when All Catalog simulates more");
+            Assert(Wear(tier, false, w: WithPlayer(world, novice with { Crafts = Skill(tier) })).Count == (service.RecipeCapOf(novice, sword) >= tier ? 1 : 2), $"Grade {tier}: no upgrade hint for what the player can make himself");
+            Assert(Wear(tier, true)[1].Contains("最低档不再降") && Wear(tier, true)[1].Contains("天材地宝则不降"), $"Grade {tier}: the hint must state when quality is kept");
             Assert(Wear(tier, true)[1].Contains($"{Enumerable.Range(2, tier - 1).Sum(catalog.Engravings.FeeFor)} 灵石"), $"Grade {tier}: {Wear(tier, true)[1]}");
         }
         Assert(Wear(2, true, w: WithPlayer(world, novice with { Realm = catalog.CultivationModel.Realms[3].Id })).Count == 1, "No upgrade hint once the realm covers the grade");
@@ -557,7 +573,7 @@ internal static partial class Program
             missing += next.TotalMissingCount;
             cost += next.EstMissingStones;
             if (next.Ingredients.Any(i => PlanReservations.Taken().ContainsKey(i.ItemId))) overlaps++;
-            PlanReservations.Add(stock, $"#{round}", next.Ingredients);
+            PlanReservations.Add(stock, SavedPlan.Of(next, sword.DisplayName));
         }
         Dictionary<string, int> taken = PlanReservations.Taken();
         foreach (var (id, qty) in taken)
@@ -570,15 +586,143 @@ internal static partial class Program
         Assert(cost == taken.Sum(t => MaterialSourcingService.EstimateAcquisitionCost(stock, catalog, t.Key, t.Value - (t.Key == ore ? 10 : 0), true)), "Rising prices must carry over from plan to plan");
         Assert(ShoppingBasket.BuildSummary(stock, catalog).Items.Sum(i => i.Needed) == missing, "The shopping list must add up to the same");
         Assert(reserved > 1 && overlaps > 0, $"Suite must reserve plans that share a material ({reserved}, {overlaps})");
-        foreach (ReservedPlan plan in PlanReservations.Plans.ToArray()) PlanReservations.Release(plan);
+        foreach (SavedPlan plan in PlanReservations.Plans.ToArray()) PlanReservations.Release(plan);
         Assert(PlanReservations.Plans.Count == 0 && ShoppingBasket.Count == 0, "Releasing takes the plan off the list");
         string Trays(PlannerResult r) => string.Join(";", r.Entries.Select(e => e.Label + string.Join(",", e.Plan.Inputs) + e.TotalMissingCount));
         Assert(Trays(RecipePlannerService.Plan(stock, catalog, sword, 6, targetTier: 1)) == Trays(alone), "Releasing restores the first plans");
-        PlanReservations.Add(stock, "x", alone.Entries[0].Ingredients);
-        PlanReservations.EnsureWorld(stock with { WorldId = Guid.NewGuid() });
-        Assert(PlanReservations.Plans.Count == 0, "Another save starts without reservations");
-        ShoppingBasket.Clear();
+
+        VerifyReservationList(catalog, stock, sword, alone);
+        VerifyReservationSupply(catalog, With, sword);
+        VerifyOwnedRuns(catalog, With);
         config.RevealUndiscoveredSources = reveal;
         Console.WriteLine($"  PASS: untrained crafter, wear lines match the game, {fuller} trays filled with spare pieces, {wasteful} wasteful trays marked, {reserved} plans share one stock ({overlaps} overlapping).");
+    }
+
+    private static void VerifyReservationList(IContentCatalog catalog, WorldSnapshot stock, CraftingRecipeDefinition sword, PlannerResult alone)
+    {
+        int Need(string id) => ShoppingBasket.BuildSummary(stock, catalog, subtractOwned: false).Items.Where(i => i.ItemId == id).Sum(i => i.Needed);
+        PlannedRecipeEntry entry = alone.Entries.First(e => e.TotalMissingCount > 0);
+        SavedPlan plan = SavedPlan.Of(entry, sword.DisplayName);
+        PlannedIngredient line = entry.Ingredients.First(i => i.MissingQty > 0);
+
+        ShoppingBasket.Add(line.ItemId, 4, "by hand", stock);
+        PlanReservations.Add(stock, plan);
+        Assert(Need(line.ItemId) == line.TotalNeed + 4, "The list holds the reserved need and what was added by hand");
+        PlanReservations.Release(plan);
+        Assert(Need(line.ItemId) == 4, "Releasing a plan must keep what was added by hand");
+        PlanReservations.Add(stock, plan);
+        ShoppingBasket.Clear();
+        Assert(Need(line.ItemId) == line.TotalNeed && ShoppingBasket.Count == plan.Needs.Count, "Clearing the list must not hide what reserved plans still need");
+        PlanReservations.Clear();
+
+        ShoppingBasket.AddPlan(stock, SavedPlan.Of(entry, sword.DisplayName, onlyShort: true));
+        PlanReservations.Add(stock, plan);
+        Assert(Need(line.ItemId) == line.TotalNeed, "Listing a plan and then reserving it must count it once");
+
+        UiTextHelper.ForceEnglish = true;
+        string english = plan.Name(catalog);
+        UiTextHelper.ForceEnglish = false;
+        Assert(english.StartsWith("Tier 1") && plan.Name(catalog).StartsWith("一品"), "A reserved plan's name must follow the language");
+
+        void Fill()
+        {
+            ShoppingBasket.Forget();
+            ShoppingBasket.Add(line.ItemId, 4, "by hand", stock);
+            ShoppingBasket.AddPlan(stock, plan);
+            PlanReservations.Add(stock, plan with { Units = 2 });
+        }
+        bool Gone() => PlanReservations.Plans.Count == 0 && ShoppingBasket.Count == 0;
+        Fill();
+        ShoppingBasket.EnsureWorld(stock);
+        Assert(!Gone(), "The same player in the same world keeps the list");
+        ShoppingBasket.EnsureWorld(stock with { PlayerPersonId = stock.Characters.First(c => c.PersonId != stock.PlayerPersonId).PersonId });
+        Assert(Gone(), "An heir starts without the old plans");
+        ShoppingBasket.EnsureWorld(stock);
+        Fill();
+        ShoppingBasket.EnsureWorld(stock with { WorldId = Guid.NewGuid() });
+        Assert(Gone(), "Another world starts without the old plans");
+        ShoppingBasket.EnsureWorld(stock);
+
+        PlanReservations.WatchTimeline();
+        object events = Xgame.Application.Modding.ModApi.Events;
+        void Emit(string name, params object[] args) => events.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(events, args);
+        Fill();
+        Emit("EmitWorldLoaded", stock, true);
+        Assert(Gone(), "Loading a save of the same world drops the plans");
+        Fill();
+        Emit("EmitWorldUnloaded", stock.WorldId);
+        Assert(Gone(), "Leaving the world drops the plans");
+        Emit("ClearForTests");
+    }
+
+    private static void VerifyReservationSupply(IContentCatalog catalog, Func<int, (string Id, int Qty)[], WorldSnapshot> with, CraftingRecipeDefinition sword)
+    {
+        const string ore = "item.black_sand_ore";
+        WorldSnapshot rich = with(1, new[] { (ore, 90) });
+        string nowhere = catalog.Items.All.First(d => MaterialSourcingService.InspectAcquisition(rich, catalog, d.Id, true) is { HasAnyKnownSource: false }).Id;
+        int Batches() => RecipePlannerService.Plan(rich, catalog, sword, 6, targetTier: 1, batchCount: 5).Entries[0].BatchCount;
+        int free = Batches();
+        PlanReservations.Add(rich, new SavedPlan("", sword.DisplayName, 1, 1, new[] { (nowhere, 9) }));
+        Assert(free == 5 && Batches() == 5, $"A reserved plan that nothing can supply must not stop another recipe ({Batches()} of {free} batches)");
+        ShoppingBasket.Forget();
+
+        // Once reserved plans have bought the cheap stock, other materials may be the better choice.
+        WorldSnapshot bare = with(1, Array.Empty<(string, int)>());
+        int sourced = 0;
+        foreach (CraftingRecipeDefinition recipe in new[] { "forge.belt", "forge.array_plate" }.Select(id => catalog.CraftingRecipes.Find(id)!))
+        {
+            PlannedRecipeEntry Economy() => RecipePlannerService.Plan(bare, catalog, recipe, 6, targetTier: 1, toolTier: 3).Entries.First(e => e.Mode == OptimizeMode.Economy);
+            PlannedRecipeEntry first = Economy();
+            foreach (PlannedIngredient i in first.Ingredients)
+            {
+                ItemAcquisitionSnapshot acq = MaterialSourcingService.InspectAcquisition(bare, catalog, i.ItemId, true);
+                int left = i.TotalNeed + 1;
+                if (acq.TotalShopStock <= left) continue;
+                PlanReservations.Add(bare, new SavedPlan("", recipe.DisplayName, 1, 1, new[] { (i.ItemId, acq.TotalShopStock - left) }));
+                PlannedRecipeEntry next = Economy();
+                int asBefore = first.Ingredients.Sum(x => MaterialSourcingService.EstimateAcquisitionCost(bare, catalog, x.ItemId, x.TotalNeed + PlanReservations.Taken().GetValueOrDefault(x.ItemId), true)
+                    - MaterialSourcingService.EstimateAcquisitionCost(bare, catalog, x.ItemId, PlanReservations.Taken().GetValueOrDefault(x.ItemId), true));
+                Assert(next.EstMissingStones < asBefore || (recipe.Id != "forge.belt" && next.EstMissingStones == asBefore), $"{recipe.Id}: a plan beside reserved {i.ItemId} costs {next.EstMissingStones}, the old tray {asBefore}");
+                foreach (PlannedIngredient x in next.Ingredients.Where(x => x.ItemId == i.ItemId))
+                {
+                    sourced++;
+                    Assert(x.ReservedShort == acq.TotalShopStock - left, $"{x.ItemId}: the route must cover the reserved pieces too");
+                }
+                ShoppingBasket.Forget();
+            }
+        }
+        Assert(sourced > 0, "Suite must cover a plan that buys behind a reserved one");
+    }
+
+    private static void VerifyOwnedRuns(IContentCatalog catalog, Func<int, (string Id, int Qty)[], WorldSnapshot> with)
+    {
+        var rng = new Random(28);
+        int runs = 0;
+        foreach (CraftingRecipeDefinition r in catalog.CraftingRecipes.All.Where(r => r.CraftDiscipline == "炼器" && r.IsForge && r.ForgeClass.Length > 0))
+        {
+            ForgeModelDefinition forge = catalog.CraftModel.ForgeOf(r.CraftDiscipline)!;
+            var mats = catalog.Items.All.Where(d => d.CanDiscard && d.Tier == 1 && d.Rarity == "common" && ForgeRules.IsMaterial(d, forge)).ToList();
+            for (int round = 0; round < 6; round++)
+            {
+                WorldSnapshot spare = with(1, mats.OrderBy(_ => rng.Next()).Take(5).Select(d => (d.Id, rng.Next(2, 9))).ToArray());
+                PlannedRecipeEntry? ownedOnly = RecipePlannerService.Plan(spare, catalog, r, 6, targetTier: 1, batchCount: 5, toolTier: 3).Entries.FirstOrDefault(e => e.Label == "仅用现有库存");
+                if (ownedOnly == null) continue;
+                // The plain Balanced run over the same stock, tray by tray.
+                var left = spare.PlayerCharacter.Items.ToDictionary(i => i.ItemId, i => i.Quantity);
+                int plain = 0;
+                for (int trays = 0; plain < 5 && trays < 4; trays++)
+                {
+                    WorldCharacter owner = spare.PlayerCharacter with { Possessions = left.Where(x => x.Value > 0).Select(x => new ItemStack(x.Key, x.Value)).ToArray() };
+                    OptimizationPlan tray = CraftOptimizer.Optimize(new OptimizationRequest(World: spare, Owner: owner, Content: catalog, Recipe: r, Placed: Array.Empty<(string, int)>(), MaxDistinctSlots: 6, Mode: OptimizeMode.Balanced, TargetTier: 1, ToolTier: 3));
+                    if (!tray.CanCraft) break;
+                    int fit = Math.Min(5 - plain, tray.Inputs.Min(i => left[i.ItemId] / i.Quantity));
+                    plain += fit;
+                    foreach (var (id, qty) in tray.Inputs) left[id] -= qty * fit;
+                }
+                runs++;
+                Assert(ownedOnly.Mode == OptimizeMode.Balanced || ownedOnly.BatchCount >= plain, $"{r.Id}: Owned Only makes {ownedOnly.BatchCount} batches, Balanced {plain}");
+            }
+        }
+        Assert(runs > 0, "Suite must plan several owned batches");
     }
 }

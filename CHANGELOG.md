@@ -4,9 +4,9 @@
 
 - **Can I wear it?** For gear, the planner and the preview now say whether you can wear the result now, need to refine it first, or can't wear it yet, for a self-made and a commissioned piece. The answer comes from the game's own rule, which lets you wear what you made yourself at any grade.
 - **Upgrade route to higher gear**: when a commissioned piece would be too high for your realm, or you aim above your own skill, a hint explains making Tier 1 yourself and paying a forge to upgrade it, with the stones and pieces this takes.
-- **Plan a whole set**: "Reserve This Plan" sets a plan's materials aside. Later plans treat them as used, prices carry on rising from there, and the shopping list holds the total for all reserved plans. Click a reserved plan to release it, for example before you craft it. Reservations last until you close the game.
+- **Plan a whole set**: "Reserve This Plan" sets a plan's materials aside. Later plans treat them as used, material choice and prices start from what they leave in the shops, and the shopping list adds their needs to what you listed yourself. Click a reserved plan to release it, for example before you craft it. Loading a save, continuing as an heir or closing the game drops the reservations and the shopping list.
 - **Waste warning**: a plan with a waste chance of 25% or more now says so, and the preview button shows the waste chance instead of the top-quality chance.
-- **Owned Only** also uses spare materials you own when they raise the quality cheaply, without costing you a batch.
+- **Owned Only** also uses spare materials you own when they raise the quality cheaply, without costing you a batch of the run.
 - **Fixed**: with no crafting skill yet, a Tier 1 plan was marked as not ready although the game lets you make it.
 - **Fixed**: the planner's skill warning showed the craft's Chinese name in English.
 - When your tool can't reach the chosen tier, the planner mentions a better one in the same room.

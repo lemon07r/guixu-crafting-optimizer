@@ -157,24 +157,35 @@ public sealed record ItemAcquisitionSnapshot(
 
 public sealed record SectField(string OrganizationId, int AffordableDays, double DailyRate, int Stock);
 
+/// <summary>What the player listed, plus whatever the reserved plans need. Quantities are full needs: building the list subtracts owned stock once.</summary>
 public static class ShoppingBasket
 {
-    private static Guid _worldId;
+    private static (Guid World, string Player) _owner;
     private static readonly Dictionary<string, (int Qty, HashSet<string> Sources)> Entries = new(StringComparer.Ordinal);
+    private static readonly List<SavedPlan> Listed = new();
 
-    public static int Count => Entries.Count;
+    public static int Count => Entries.Keys.Concat(AllPlans.SelectMany(p => p.Needs).Select(n => n.ItemId)).Distinct(StringComparer.Ordinal).Count();
 
-    public static IReadOnlyDictionary<string, int> Quantities =>
-        Entries.ToDictionary(kv => kv.Key, kv => kv.Value.Qty, StringComparer.Ordinal);
+    private static IEnumerable<SavedPlan> AllPlans => Listed.Concat(PlanReservations.Plans);
 
+    /// <summary>Something to clear or remove by hand; reserved plans are released in the planner.</summary>
+    public static bool HasOwnEntries => Entries.Count > 0 || Listed.Count > 0;
+
+    public static bool IsOwnEntry(string itemId) => Entries.ContainsKey(itemId) || Listed.Any(p => p.Needs.Any(n => n.ItemId == itemId));
+
+    /// <summary>An heir keeps the world's ID, so the player counts too.</summary>
     public static void EnsureWorld(WorldSnapshot? world)
     {
         if (world == null) return;
-        if (_worldId != Guid.Empty && _worldId != world.WorldId)
-        {
-            Entries.Clear();
-        }
-        _worldId = world.WorldId;
+        var owner = (world.WorldId, world.PlayerPersonId);
+        if (_owner.World != Guid.Empty && _owner != owner) Forget();
+        _owner = owner;
+    }
+
+    public static void Forget()
+    {
+        Clear();
+        PlanReservations.Clear();
     }
 
     public static void Add(string itemId, int qty, string sourceLabel = "", WorldSnapshot? world = null)
@@ -190,26 +201,46 @@ public static class ShoppingBasket
         Entries[itemId] = (cur.Qty + qty, cur.Sources);
     }
 
+    public static void AddPlan(WorldSnapshot world, SavedPlan plan)
+    {
+        EnsureWorld(world);
+        Listed.Add(plan);
+    }
+
+    /// <summary>A plan that was listed first and is reserved now must not count twice.</summary>
+    internal static void Unlist(SavedPlan plan)
+    {
+        int at = Listed.FindIndex(p => p.ItemId == plan.ItemId && p.RecipeName == plan.RecipeName && p.Tier == plan.Tier
+            && p.Units == plan.Units && p.Needs.All(n => plan.Needs.Contains(n)));
+        if (at >= 0) Listed.RemoveAt(at);
+    }
+
     /// <summary>
-    /// For a shortage that already excludes owned stock: the list holds the full need, because BuildSummary subtracts owned stock.
+    /// For a shortage that already excludes owned stock: owned pieces that no entry covers yet are added, because BuildSummary subtracts them.
     /// ownedUsable is owned minus reserve, so it is negative while the reserve is not full.
     /// </summary>
     public static void AddShort(string itemId, int shortQty, int ownedUsable, string sourceLabel, WorldSnapshot world)
     {
         EnsureWorld(world);
-        Add(itemId, Entries.ContainsKey(itemId) ? shortQty : Math.Max(1, shortQty + ownedUsable), sourceLabel, world);
+        int listed = Entries.GetValueOrDefault(itemId).Qty + AllPlans.SelectMany(p => p.Needs).Where(n => n.ItemId == itemId).Sum(n => n.Quantity);
+        Add(itemId, listed == 0 ? Math.Max(1, shortQty + ownedUsable) : shortQty + Math.Max(0, ownedUsable - listed), sourceLabel, world);
     }
 
-    public static void Remove(string itemId) => Entries.Remove(itemId);
-
-    public static void Take(string itemId, int qty)
+    public static void Remove(string itemId)
     {
-        if (!Entries.TryGetValue(itemId, out var cur)) return;
-        if (cur.Qty <= qty) Entries.Remove(itemId);
-        else Entries[itemId] = (cur.Qty - qty, cur.Sources);
+        Entries.Remove(itemId);
+        for (int i = Listed.Count - 1; i >= 0; i--)
+        {
+            Listed[i] = Listed[i] with { Needs = Listed[i].Needs.Where(n => n.ItemId != itemId).ToArray() };
+            if (Listed[i].Needs.Count == 0) Listed.RemoveAt(i);
+        }
     }
 
-    public static void Clear() => Entries.Clear();
+    public static void Clear()
+    {
+        Entries.Clear();
+        Listed.Clear();
+    }
 
     public static SourcingSummary BuildSummary(
         WorldSnapshot world,
@@ -218,12 +249,14 @@ public static class ShoppingBasket
         bool subtractOwned = true)
     {
         EnsureWorld(world);
-        var reqs = Entries.Select(kv => new MissingRequirement(
-            Role: kv.Value.Sources.Count > 0 ? string.Join(", ", kv.Value.Sources) : kv.Key,
-            Tier: 0,
-            ShortQty: kv.Value.Qty,
-            AcceptedItemIds: new[] { kv.Key },
-            BlockedByProtection: false)).ToList();
+        var reqs = Entries.Select(kv => (Id: kv.Key, kv.Value.Qty, Source: string.Join(", ", kv.Value.Sources)))
+            .Concat(AllPlans.SelectMany(p => p.Needs.Select(n => (Id: n.ItemId, Qty: n.Quantity, Source: p.Name(content)))))
+            .Select(x => new MissingRequirement(
+                Role: x.Source.Length > 0 ? x.Source : x.Id,
+                Tier: 0,
+                ShortQty: x.Qty,
+                AcceptedItemIds: new[] { x.Id },
+                BlockedByProtection: false)).ToList();
 
         return MaterialSourcingService.BuildSummary(world, content, reqs, extraItemIds: null, sortMode: sortMode, subtractOwnedForBasket: subtractOwned);
     }
@@ -751,6 +784,17 @@ public static class MaterialSourcingService
         int free = source.OpenGatherStock - GatherFromSects(source.SectFields, int.MaxValue, new Dictionary<string, int>(StringComparer.Ordinal));
         int wanted = qty - source.TotalShopStock - free;
         return wanted <= 0 || GatherFromSects(source.SectFields, wanted, daysLeft) >= wanted;
+    }
+
+    /// <summary>The shop that sells the next piece once earlier plans have bought theirs; null when they empty the shops.</summary>
+    internal static ShopOffer? PoolAfter(ItemAcquisitionSnapshot source, int bought)
+    {
+        foreach (ShopOffer pool in source.KnownPools)
+        {
+            if (bought < pool.Stock) return pool;
+            bought -= pool.Stock;
+        }
+        return null;
     }
 
     private static bool IsSlotKnownForItem(
