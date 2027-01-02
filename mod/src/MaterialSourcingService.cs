@@ -211,16 +211,18 @@ public static class ShoppingBasket
     internal static void Unlist(SavedPlan plan)
     {
         int at = Listed.FindIndex(p => p.ItemId == plan.ItemId && p.RecipeName == plan.RecipeName && p.Tier == plan.Tier
-            && p.Units == plan.Units && p.Needs.All(n => plan.Needs.Contains(n)));
+            && p.Units == plan.Units && p.Tray == plan.Tray);
         if (at >= 0) Listed.RemoveAt(at);
     }
 
     /// <summary>
     /// For a shortage that already excludes owned stock: owned pieces that no entry covers yet are added, because BuildSummary subtracts them.
     /// ownedUsable is owned minus reserve, so it is negative while the reserve is not full.
+    /// reservedShare is the part of the shortage that reserved plans, which the list counts already, still have to buy.
     /// </summary>
-    public static void AddShort(string itemId, int shortQty, int ownedUsable, string sourceLabel, WorldSnapshot world)
+    public static void AddShort(string itemId, int shortQty, int ownedUsable, string sourceLabel, WorldSnapshot world, int reservedShare = 0)
     {
+        shortQty = Math.Max(1, shortQty - reservedShare);
         EnsureWorld(world);
         int listed = Entries.GetValueOrDefault(itemId).Qty + AllPlans.SelectMany(p => p.Needs).Where(n => n.ItemId == itemId).Sum(n => n.Quantity);
         Add(itemId, listed == 0 ? Math.Max(1, shortQty + ownedUsable) : shortQty + Math.Max(0, ownedUsable - listed), sourceLabel, world);

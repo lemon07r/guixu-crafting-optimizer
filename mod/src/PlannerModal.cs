@@ -369,6 +369,7 @@ internal static class PlannerModal
         }
 
         // Ingredient Breakdown with direct Source button
+        Dictionary<string, int> reservedShare = sel.Ingredients.ToDictionary(x => x.ItemId, x => x.ReservedShort, StringComparer.Ordinal);
         foreach (PlannedIngredient ing in sel.Ingredients)
         {
             var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -391,7 +392,7 @@ internal static class PlannerModal
             srcBtn.Pressed += () =>
             {
                 var single = MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, sourceQty, ModConfig.Current.SourcingSortMode);
-                SourcingModal.Show(host, world, content, single, Refresh, s => MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, sourceQty, s));
+                SourcingModal.Show(host, world, content, single, Refresh, s => MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, sourceQty, s), reservedShare);
             };
             row.AddChild(srcBtn);
         }
@@ -424,7 +425,7 @@ internal static class PlannerModal
             srcAllBtn.Pressed += () =>
             {
                 var sum = MaterialSourcingService.BuildSummary(world, content, missingReqs, null, ModConfig.Current.SourcingSortMode);
-                SourcingModal.Show(host, world, content, sum, Refresh, s => MaterialSourcingService.BuildSummary(world, content, missingReqs, null, s));
+                SourcingModal.Show(host, world, content, sum, Refresh, s => MaterialSourcingService.BuildSummary(world, content, missingReqs, null, s), reservedShare);
             };
             foot.AddChild(srcAllBtn);
 

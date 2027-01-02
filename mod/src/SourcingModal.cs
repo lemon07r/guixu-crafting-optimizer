@@ -16,6 +16,7 @@ internal static class SourcingModal
     private static string _copiedNote = string.Empty;
     private static bool _subtractOwnedInBasket = true;
     private static string? _lastSingleItemId;
+    private static IReadOnlyDictionary<string, int>? _reservedShare;
 
     public static bool IsOpen => _shell?.IsOpen == true;
 
@@ -29,12 +30,14 @@ internal static class SourcingModal
         IContentCatalog content,
         SourcingSummary summary,
         Action? onProtectionChanged = null,
-        Func<string, SourcingSummary>? onRefreshSummary = null)
+        Func<string, SourcingSummary>? onRefreshSummary = null,
+        IReadOnlyDictionary<string, int>? reservedShare = null)
     {
         EnsureBuilt(host);
         if (_shell == null) return;
 
         ShoppingBasket.EnsureWorld(world);
+        _reservedShare = reservedShare;
         _copiedNote = string.Empty;
         _tabIndex = 0;
         _lastSingleItemId = summary.Items.Count == 1 ? summary.Items[0].ItemId : null;
@@ -51,6 +54,7 @@ internal static class SourcingModal
         _copiedNote = string.Empty;
         _tabIndex = 1;
         _lastSingleItemId = null;
+        _reservedShare = null;
         var emptyCurrent = new SourcingSummary(
             Array.Empty<ItemSourcingReport>(),
             Array.Empty<(string, string, string, int, int, int)>(),
@@ -367,7 +371,7 @@ internal static class SourcingModal
                 var addBasketBtn = MakeBtn(UiTextHelper.L("+清单", "+List"), false);
                 addBasketBtn.Pressed += () =>
                 {
-                    ShoppingBasket.AddShort(item.ItemId, addQty, item.Owned - item.Reserved, item.ItemName, world);
+                    ShoppingBasket.AddShort(item.ItemId, addQty, item.Owned - item.Reserved, item.ItemName, world, _reservedShare?.GetValueOrDefault(item.ItemId) ?? 0);
                     Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
                 };
                 ctrlFlow.AddChild(addBasketBtn);

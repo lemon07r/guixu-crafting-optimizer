@@ -133,7 +133,8 @@ public static class RecipePlannerService
         ShoppingBasket.EnsureWorld(world);
         Dictionary<string, int> taken = PlanReservations.Taken();
         // What reserved plans still have to get themselves. They buy first, and fill the reserve.
-        int ReservedShort(string id) => taken.TryGetValue(id, out int held)
+        int ReservedShort(string id) => ShortFor(taken, id);
+        int ShortFor(IReadOnlyDictionary<string, int> needs, string id) => needs.TryGetValue(id, out int held)
             ? Math.Max(0, held + ModConfig.Current.GetReserveFor(id) - ownedMap.GetValueOrDefault(id)) : 0;
 
         int theoreticalStockPerItem = Math.Max(20, forge.CapOf(recipe.ForgeClass) * batchCount);
@@ -257,13 +258,21 @@ public static class RecipePlannerService
             MarketContext: marketCtx) { Commission = commission };
 
         // Sect fields share one contribution balance, so what each material could get alone is not what a run can get.
-        // Reserved plans spend what they really gather, and no more; one that cannot be completed must not block other recipes.
+        // Only reserved plans that contribution can pay for in full spend any; one that cannot be completed must not block other recipes.
         Dictionary<string, int> DaysAfterReserved(IReadOnlySet<string> usedHere)
         {
             var days = new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (string id in taken.Keys.Where(id => !usedHere.Contains(id) && GameCompat.Knows(world, content, id)))
+            var held = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (SavedPlan plan in PlanReservations.Plans)
             {
-                MaterialSourcingService.TakeSectStock(MaterialSourcingService.InspectAcquisition(world, content, id, revealAll), ReservedShort(id), days);
+                var trialHeld = new Dictionary<string, int>(held, StringComparer.Ordinal);
+                var trialDays = new Dictionary<string, int>(StringComparer.Ordinal);
+                foreach (var (id, qty) in plan.Needs) trialHeld[id] = trialHeld.GetValueOrDefault(id) + qty;
+                if (trialHeld.Keys.All(id => usedHere.Contains(id) || !GameCompat.Knows(world, content, id) || MaterialSourcingService.TakeSectStock(
+                    MaterialSourcingService.InspectAcquisition(world, content, id, revealAll), ShortFor(trialHeld, id), trialDays)))
+                {
+                    (held, days) = (trialHeld, trialDays);
+                }
             }
             return days;
         }

@@ -51,8 +51,8 @@ internal static class WearAdvice
             ? UiTextHelper.L("穿戴：", "Wear: ") + Text(own)
             : UiTextHelper.L("穿戴：自制", "Wear: self-made ") + Text(own) + UiTextHelper.L("；委托", "; commissioned ") + Text(hired));
 
-        // All Catalog plans with a skill the player may not have, so ask for the real one.
-        int books = new CraftingService(content).RecipeCapOf(player, recipe);
+        // All Catalog plans with a skill the player may not have, so ask for the real one. Books go by product, not by recipe.
+        int books = new CraftingService(content).RecipeCapOf(player, recipe, item);
         int reachable = Math.Max(1, Math.Min(player.TierOf(recipe.CraftDiscipline), books));
         int goal = Math.Max(made, goalTier);
         if (goal >= 2 && goal <= content.CraftModel.Commissioning.MaxTier && content.CraftModel.Refine is { } refine

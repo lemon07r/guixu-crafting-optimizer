@@ -10,12 +10,18 @@ namespace CraftingOptimizer;
 /// <summary>A plan's product and materials. The name is worked out when shown, so it follows the language.</summary>
 public sealed record SavedPlan(string ItemId, string RecipeName, int Tier, int Units, IReadOnlyList<(string ItemId, int Quantity)> Needs)
 {
+    /// <summary>Every ingredient of the plan, also when Needs holds only what is short. Tells apart plans for the same product.</summary>
+    public string Tray { get; init; } = string.Empty;
+
     public string Name(IContentCatalog content) =>
         $"{UiTextHelper.TierName(Tier)} {(ItemId.Length > 0 ? UiTextHelper.ItemName(content, ItemId) : UiTextHelper.T(RecipeName))} ×{Units}";
 
     public static SavedPlan Of(PlannedRecipeEntry entry, string recipeName, bool onlyShort = false) => new(
         entry.Plan.OutputItemId ?? string.Empty, recipeName, entry.Plan.ResolvedTier, entry.TotalUnits,
-        entry.Ingredients.Where(i => !onlyShort || i.MissingQty > 0).Select(i => (i.ItemId, i.TotalNeed)).ToArray());
+        entry.Ingredients.Where(i => !onlyShort || i.MissingQty > 0).Select(i => (i.ItemId, i.TotalNeed)).ToArray())
+    {
+        Tray = string.Join("|", entry.Ingredients.Select(i => $"{i.ItemId}:{i.TotalNeed}").Order(StringComparer.Ordinal))
+    };
 }
 
 /// <summary>

@@ -134,7 +134,7 @@ internal static partial class Program
         WorldSnapshot wide = WithPlayer(world, crafter with { Possessions = Array.Empty<ItemStack>(), Crafts = new CraftState(new Dictionary<string, int> { ["炼丹"] = 5, ["炼器"] = 5, ["符箓"] = 5, ["阵法"] = 5, ["灵植"] = 9, ["灵矿"] = 9 }, new Dictionary<string, int>()) })
             with { CountyIds = catalog.LocationInteriors.Select(i => CountyRef.Of(i.LocationId)).OfType<string>().Distinct().ToArray() };
         int shared = 0, warned = 0;
-        bool charged = false;
+        bool charged = false, starved = false;
         foreach (string org in new[] { "org.danxia" }.Concat(wide.Organizations!.Select(o => o.Id)).Distinct())
         {
             if (shared >= 5) break;
@@ -169,12 +169,23 @@ internal static partial class Program
                         }
                         ShoppingBasket.Forget();
                     }
+                    if (paid && !starved && e.Ingredients.Any(i => fields.Contains(i.ItemId) && i.MissingQty > 0
+                        && !MaterialSourcingService.TakeSectStock(MaterialSourcingService.InspectAcquisition(poor, catalog, i.ItemId, true), i.MissingQty, new Dictionary<string, int> { [org] = 0 }))
+                        && fields.FirstOrDefault(id => GameCompat.Knows(poor, catalog, id) && e.Ingredients.All(i => i.ItemId != id)) is { } other)
+                    {
+                        // Contribution covers part of this reservation, so it spends none.
+                        starved = true;
+                        PlanReservations.Add(poor, new SavedPlan("", r.DisplayName, 1, 1, new[] { (other, 9999) }));
+                        PlannedRecipeEntry? beside = RecipePlannerService.Plan(poor, catalog, r, 6, targetTier: 1, batchCount: 99, toolTier: 5).Entries.FirstOrDefault(n => n.Label == e.Label);
+                        Assert(beside is { IsObtainableNow: true } && beside.BatchCount == e.BatchCount, $"{r.Id} {e.Label}: a reservation that cannot be paid leaves {beside?.BatchCount} of {e.BatchCount} batches");
+                        ShoppingBasket.Forget();
+                    }
                     Assert(paid || (e.BatchCount == 1 && !e.IsObtainableNow), $"{r.Id} {e.Label}: {e.BatchCount} batches planned, but contribution does not pay for them");
                 }
             }
         }
         ModConfig.Current.RevealUndiscoveredSources = reveal;
-        Assert(shared > 0 && charged, "Suite must plan from sect fields");
+        Assert(shared > 0 && charged && starved, "Suite must plan from sect fields");
         Console.WriteLine($"  PASS: {maskedLines} hidden names, {shared} plans within contribution, {warned} single batches marked as not payable.");
     }
 
@@ -525,6 +536,13 @@ internal static partial class Program
             Assert(Wear(tier, true)[1].Contains("最低档不再降") && Wear(tier, true)[1].Contains("天材地宝则不降"), $"Grade {tier}: the hint must state when quality is kept");
             Assert(Wear(tier, true)[1].Contains($"{Enumerable.Range(2, tier - 1).Sum(catalog.Engravings.FeeFor)} 灵石"), $"Grade {tier}: {Wear(tier, true)[1]}");
         }
+        // The plain sword of this recipe needs no book; that does not help with the others.
+        ItemDefinition swordTwo = catalog.Items.Find(ProductAt(2))!;
+        WorldCharacter reader = novice with { Crafts = Skill(2), LearnedKnowledgeIds = Array.Empty<string>() };
+        PlayerDifficulty.Set(novice.PersonId, DifficultyKnobs.Neutral with { RecipesRequired = true });
+        Assert(service.RecipeCapOf(reader, sword) >= 2 && service.RecipeCapOf(reader, sword, swordTwo) < 2, "Suite must lack only this product's book");
+        Assert(Wear(2, false, w: WithPlayer(world, reader)).Count == 2, "Without this product's book the upgrade hint must stay");
+        PlayerDifficulty.Reset();
         Assert(Wear(2, true, w: WithPlayer(world, novice with { Realm = catalog.CultivationModel.Realms[3].Id })).Count == 1, "No upgrade hint once the realm covers the grade");
         Assert(WearAdvice.For(early, catalog, sword, catalog.Items.All.First(d => d.Category == "pill").Id, true).Count == 0, "Only gear is worn");
 
@@ -618,6 +636,24 @@ internal static partial class Program
         ShoppingBasket.AddPlan(stock, SavedPlan.Of(entry, sword.DisplayName, onlyShort: true));
         PlanReservations.Add(stock, plan);
         Assert(Need(line.ItemId) == line.TotalNeed, "Listing a plan and then reserving it must count it once");
+        ShoppingBasket.Forget();
+
+        // The same product and shortages from other owned pieces is another plan.
+        string filler = catalog.Items.All.First(d => entry.Ingredients.All(i => i.ItemId != d.Id)).Id;
+        PlannedRecipeEntry Filled(int qty) => entry with { Ingredients = entry.Ingredients.Append(line with { ItemId = filler, TotalNeed = qty, MissingQty = 0 }).ToArray() };
+        ShoppingBasket.AddPlan(stock, SavedPlan.Of(Filled(1), sword.DisplayName, onlyShort: true));
+        PlanReservations.Add(stock, SavedPlan.Of(Filled(2), sword.DisplayName));
+        Assert(Need(line.ItemId) == 2 * line.TotalNeed, "Reserving a plan must not remove another listed plan");
+        ShoppingBasket.Forget();
+
+        // Source asks for both plans' shortage, but the list holds the reserved one already.
+        PlanReservations.Add(stock, plan);
+        PlannedIngredient behind = RecipePlannerService.Plan(stock, catalog, sword, 6, targetTier: 1).Entries.SelectMany(e => e.Ingredients).First(i => i.MissingQty > 0 && i.ReservedShort > 0);
+        ItemSourcingReport card = MaterialSourcingService.BuildSingleItemSummary(stock, catalog, behind.ItemId, behind.MissingQty + behind.ReservedShort).Items[0];
+        ShoppingBasket.AddShort(card.ItemId, card.Needed, card.Owned - card.Reserved, "test", stock, behind.ReservedShort);
+        int listed = ShoppingBasket.BuildSummary(stock, catalog).Items.First(i => i.ItemId == behind.ItemId).Needed;
+        Assert(listed == behind.MissingQty + behind.ReservedShort, $"Listing {behind.MissingQty} beside {behind.ReservedShort} reserved gives {listed}");
+        ShoppingBasket.Forget();
 
         UiTextHelper.ForceEnglish = true;
         string english = plan.Name(catalog);
