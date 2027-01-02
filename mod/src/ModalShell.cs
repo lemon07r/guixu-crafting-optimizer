@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Godot;
 using Xgame.GodotPresentation.Ui;
 
@@ -14,6 +15,9 @@ internal sealed class ModalShell
     public Button CloseButton { get; }
 
     private readonly Action? _onClose;
+
+    private const int BaseLayer = 143;
+    private static readonly WindowStack<ModalShell> Windows = new();
 
     private ModalShell(
         CanvasLayer layer,
@@ -39,19 +43,26 @@ internal sealed class ModalShell
     {
         if (GodotObject.IsInstanceValid(Layer)) Layer.Visible = true;
         if (GodotObject.IsInstanceValid(Panel)) Panel.Visible = true;
+        foreach (ModalShell closed in Windows.Open.Where(w => !w.IsOpen).ToList()) Windows.Remove(closed);
+        Windows.Raise(this);
+        for (int i = 0; i < Windows.Open.Count; i++) Windows.Open[i].Layer.Layer = BaseLayer + i;
     }
+
+    public static bool AnyOpen => Windows.Open.Any(w => w.IsOpen);
+
+    public static void HideTopmost() => Windows.Open.LastOrDefault(w => w.IsOpen)?.Hide();
 
     public void Hide()
     {
         if (GodotObject.IsInstanceValid(Layer)) Layer.Visible = false;
         if (GodotObject.IsInstanceValid(Panel)) Panel.Visible = false;
+        Windows.Remove(this);
         _onClose?.Invoke();
     }
 
     public static ModalShell Build(
         Node mountParent,
         string layerName,
-        int layerOrder,
         string titleText,
         float anchorLeft,
         float anchorRight,
@@ -62,7 +73,7 @@ internal sealed class ModalShell
         var layer = new CanvasLayer
         {
             Name = layerName,
-            Layer = layerOrder,
+            Layer = BaseLayer,
             Visible = false
         };
         mountParent.AddChild(layer);
@@ -162,6 +173,20 @@ internal sealed class ModalShell
         };
 
         return shell;
+    }
+
+    /// <summary>The tray was left as it was; says why at the top of the window.</summary>
+    public void ShowRefusal(string reason)
+    {
+        if (Body.GetNodeOrNull<Label>("CraftOptRefusal") is { } old)
+        {
+            Body.RemoveChild(old);
+            old.QueueFree();
+        }
+        Label note = MakeWrapLabel("⚠ " + UiTextHelper.L("未放料，原料盘不变：", "Nothing placed, your tray is unchanged: ") + reason, UiType.Tier.Body, InkSkin.Rooms.Warning);
+        note.Name = "CraftOptRefusal";
+        Body.AddChild(note);
+        Body.MoveChild(note, 0);
     }
 
     public static HFlowContainer MakeFlow(int hSep = 8, int vSep = 8)

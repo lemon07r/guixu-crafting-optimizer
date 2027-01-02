@@ -68,7 +68,6 @@ internal static class SourcingModal
         _shell = ModalShell.Build(
             root,
             "CraftingOptSourcingLayer",
-            143,
             UiTextHelper.L("寻材与采购助手", "Material Sourcing & Shopping Assistant"),
             anchorLeft: 0.08f,
             anchorRight: 0.92f,
@@ -137,6 +136,8 @@ internal static class SourcingModal
         {
             ModConfig.Current.RevealUndiscoveredSources = !ModConfig.Current.RevealUndiscoveredSources;
             ModConfig.Current.Save();
+            CraftingUiPatches.SettingsChanged();
+            onProtectionChanged?.Invoke();
             var next = onRefreshSummary != null ? onRefreshSummary(ModConfig.Current.SourcingSortMode) : activeSummary;
             Rebuild(host, world, content, _tabIndex == 0 ? next : currentSummary, onProtectionChanged, onRefreshSummary);
         };
@@ -275,7 +276,7 @@ internal static class SourcingModal
                 : string.Empty;
             string stockTotTxt = UiTextHelper.L($" | 总存:{item.TotalShopStock} 采:{item.TotalGatherStock}", $" | Shop:{item.TotalShopStock} Gather:{item.TotalGatherStock}");
             cardCol.AddChild(ModalShell.MakeWrapLabel(
-                $"{UiTextHelper.TierName(item.Tier)} {item.ItemName} ({UiTextHelper.L($"有 {item.Owned}", $"Own {item.Owned}")}{needTxt}{stockTotTxt})",
+                $"{(item.Named ? UiTextHelper.TierName(item.Tier) + " " : "")}{item.ItemName} ({UiTextHelper.L($"有 {item.Owned}", $"Own {item.Owned}")}{needTxt}{stockTotTxt})",
                 UiType.Tier.Action, InkSkin.Rooms.Gold));
 
             // Controls row (wrapping HFlowContainer)
@@ -292,9 +293,9 @@ internal static class SourcingModal
                     qBtn.Pressed += () =>
                     {
                         int nextQty = Math.Max(0, item.Needed + delta);
-                        var next = MaterialSourcingService.BuildSingleItemSummary(world, content, item.ItemId, nextQty, ModConfig.Current.SourcingSortMode);
+                        var next = MaterialSourcingService.BuildSingleItemSummary(world, content, item.ItemId, nextQty, ModConfig.Current.SourcingSortMode, item.Named);
                         Rebuild(host, world, content, next, onProtectionChanged,
-                            s => MaterialSourcingService.BuildSingleItemSummary(world, content, item.ItemId, nextQty, s));
+                            s => MaterialSourcingService.BuildSingleItemSummary(world, content, item.ItemId, nextQty, s, item.Named));
                     };
                     ctrlFlow.AddChild(qBtn);
                 }
@@ -358,7 +359,7 @@ internal static class SourcingModal
                 var addBasketBtn = MakeBtn(UiTextHelper.L("+清单", "+List"), false);
                 addBasketBtn.Pressed += () =>
                 {
-                    ShoppingBasket.Add(item.ItemId, addQty, item.ItemName, world);
+                    ShoppingBasket.AddShort(item.ItemId, addQty, item.Owned - item.Reserved, item.ItemName, world);
                     Rebuild(host, world, content, currentSummary, onProtectionChanged, onRefreshSummary);
                 };
                 ctrlFlow.AddChild(addBasketBtn);
@@ -367,11 +368,13 @@ internal static class SourcingModal
             var codexBtn = MakeBtn(UiTextHelper.L("万物谱", "Codex"), false);
             codexBtn.Pressed += () =>
             {
-                Hide();
+                // The Codex belongs to the game and sits below every window of this mod.
+                CraftingOptimizerMod.CloseAllModals();
                 var openHost = (host as Control) ?? _shell.Panel;
                 if (openHost != null) ItemCodexWindow.Open(openHost, item.ItemId);
             };
-            ctrlFlow.AddChild(codexBtn);
+            // The Codex page would name an item the player has not appraised.
+            if (item.Named) ctrlFlow.AddChild(codexBtn); else codexBtn.QueueFree();
 
             if (!string.IsNullOrEmpty(item.Recommendation))
             {
@@ -408,6 +411,7 @@ internal static class SourcingModal
                     RestockKind.Monthly => UiTextHelper.L($"每月初补 +{oos.EffectiveRestockUnits}", $"+{oos.EffectiveRestockUnits}/mo restock"),
                     RestockKind.AnnualSeldom => UiTextHelper.L("岁首稀货概率补货(1~2件)", "Annual Month-1 rare arrival (1-2)"),
                     RestockKind.AnnualBook => UiTextHelper.L("岁首补书", "Annual Month-1 book restock"),
+                    RestockKind.RotatingBook => UiTextHelper.L("正月换书，未必再有", "Books change in Month 1; may not return"),
                     RestockKind.Halted => UiTextHelper.L("商路受阻暂停补货", "Restock halted (disruption)"),
                     RestockKind.DepletedFunds => UiTextHelper.L("掌柜资金耗尽暂不补货", "Shop funds depleted"),
                     _ => UiTextHelper.L("无自动补货", "No auto-restock")
@@ -453,7 +457,7 @@ internal static class SourcingModal
 
                 foreach (string altId in item.AlternativeItemIds.Take(4))
                 {
-                    var altBtn = MakeBtn(UiTextHelper.ItemName(content, altId), false);
+                    var altBtn = MakeBtn(UiTextHelper.MaterialName(world, content, altId), false);
                     altBtn.Pressed += () =>
                     {
                         var single = MaterialSourcingService.BuildSingleItemSummary(world, content, altId, item.Needed, ModConfig.Current.SourcingSortMode);
@@ -468,16 +472,9 @@ internal static class SourcingModal
             if (ModConfig.Current.ShowMaterialUses)
             {
                 MaterialUseSummary uses = MaterialValuer.UsesOf(content, item.ItemId);
-                if (uses.TotalUses > 0)
+                if (MaterialValuer.UsesText(uses) is { Length: > 0 } text)
                 {
-                    var parts = new List<string>();
-                    if (uses.RecipeNames.Count > 0) parts.Add(UiTextHelper.L($"配方: {string.Join("、", uses.RecipeNames.Take(3))}", $"Recipes: {string.Join(", ", uses.RecipeNames.Take(3))}"));
-                    if (uses.CaveUpgrades.Count > 0) parts.Add(UiTextHelper.L($"洞府升级: {string.Join("、", uses.CaveUpgrades.Take(2))}", $"Upgrades: {string.Join(", ", uses.CaveUpgrades.Take(2))}"));
-                    if (uses.EngravingTiers.Count > 0) parts.Add(UiTextHelper.L($"刻纹: {string.Join("/", uses.EngravingTiers)}品", $"Engrave: T{string.Join("/T", uses.EngravingTiers)}"));
-                    if (parts.Count > 0)
-                    {
-                        cardCol.AddChild(ModalShell.MakeWrapLabel("    " + UiTextHelper.L("用途：", "Used in: ") + string.Join(" | ", parts), UiType.Tier.Caption, InkSkin.Rooms.Muted));
-                    }
+                    cardCol.AddChild(ModalShell.MakeWrapLabel("    " + UiTextHelper.L("用途：", "Used in: ") + text, UiType.Tier.Caption, InkSkin.Rooms.Muted));
                 }
             }
 

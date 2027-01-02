@@ -26,18 +26,19 @@ internal static class PatchUtil
         }
     }
 
-    public static bool TryPatch(Harmony harmony, MethodBase? target, Type patchType, string? prefix = null, string? postfix = null)
+    public static bool TryPatch(Harmony harmony, MethodBase? target, Type patchType, string? prefix = null, string? postfix = null, string? finalizer = null)
     {
         if (target == null)
         {
-            Console.WriteLine($"GUIXU_CRAFTING_OPT_MISSING_METHOD: {patchType.Name}.{prefix ?? postfix}");
+            Console.WriteLine($"GUIXU_CRAFTING_OPT_MISSING_METHOD: {patchType.Name}.{prefix ?? postfix ?? finalizer}");
             return false;
         }
         try
         {
             HarmonyMethod? pre = prefix != null ? new HarmonyMethod(AccessTools.Method(patchType, prefix)) : null;
             HarmonyMethod? post = postfix != null ? new HarmonyMethod(AccessTools.Method(patchType, postfix)) : null;
-            harmony.Patch(target, prefix: pre, postfix: post);
+            HarmonyMethod? fin = finalizer != null ? new HarmonyMethod(AccessTools.Method(patchType, finalizer)) : null;
+            harmony.Patch(target, prefix: pre, postfix: post, finalizer: fin);
             return true;
         }
         catch (Exception ex)

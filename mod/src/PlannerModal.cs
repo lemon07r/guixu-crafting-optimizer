@@ -21,7 +21,13 @@ internal static class PlannerModal
     private static string? _targetSpecId;
     private static int _selectedIdx;
 
-    public static bool IsOpen => _shell?.IsOpen == true;
+    // A solve takes longer than this, so a frame normally holds one.
+    private const double FrameBudgetMs = 8.0;
+    private static readonly PlannerSession Session = new();
+    private static SceneTree? _tree;
+    private static Action? _render;
+    private static Action? _refresh;
+    private static string _failure = string.Empty;
 
     public static void Hide() => _shell?.Hide();
 
@@ -35,15 +41,83 @@ internal static class PlannerModal
         int toolTier,
         CommissionTerms? commission,
         string? preferredOutputId,
-        Action<OptimizationPlan>? onApplyToTray = null)
+        Func<OptimizationPlan, OptimizeMode, string>? onApplyToTray = null,
+        Func<WorldSnapshot?>? liveWorld = null)
     {
         EnsureBuilt(host);
         if (_shell == null) return;
 
         _targetTier = initialTier;
         _selectedIdx = 0;
-        Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, onApplyToTray);
+        Recalculate(host, world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, onApplyToTray, liveWorld);
         _shell.Show();
+    }
+
+    /// <summary>Plans again when a setting changes while the window is open.</summary>
+    internal static void SettingsChanged()
+    {
+        if (_shell?.IsOpen == true) _refresh?.Invoke();
+    }
+
+    private static void Stop()
+    {
+        StopTicking();
+        _render = null;
+        _refresh = null;
+        Session.Cancel();
+    }
+
+    private static void StopTicking()
+    {
+        if (_tree != null && GodotObject.IsInstanceValid(_tree)) _tree.ProcessFrame -= Tick;
+        _tree = null;
+    }
+
+    private static void Tick()
+    {
+        try
+        {
+            if (!Session.Step(FrameBudgetMs) && Session.Running) return;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("GUIXU_CRAFTING_OPT_PLAN_ERR: " + ex.Message);
+            _failure = UiTextHelper.L("筹算出错，请重新打开此窗口。", "Planning failed. Open this window again.");
+        }
+        StopTicking();
+        if (_shell?.IsOpen == true) _render?.Invoke();
+    }
+
+    /// <summary>Plans for the live world, tray tool and settings. Returns at once; the window shows that it is calculating.</summary>
+    private static void Recalculate(
+        Control host,
+        WorldSnapshot world,
+        IContentCatalog content,
+        CraftingRecipeDefinition recipe,
+        int maxDistinctSlots,
+        int toolTier,
+        CommissionTerms? commission,
+        string? preferredOutputId,
+        Func<OptimizationPlan, OptimizeMode, string>? onApplyToTray,
+        Func<WorldSnapshot?>? liveWorld)
+    {
+        _refresh = () => Recalculate(host, world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, onApplyToTray, liveWorld);
+        world = liveWorld?.Invoke() ?? world;
+        _failure = string.Empty;
+        ModConfig config = ModConfig.Current;
+        var (tier, batches, scope, bias, specialty) = (_targetTier, _batchCount, _scope, _targetBias, _targetSpecId);
+        Session.Request(
+            (world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, CraftingUiPatches.SettingsRevision, (tier, batches, scope, bias, specialty)),
+            () => RecipePlannerService.PlanSteps(
+                world, content, recipe, maxDistinctSlots, tier, batches, scope, bias, specialty,
+                config.MinQualityTarget, config.MinQualityChancePct, toolTier, commission, preferredOutputId));
+        _render = () => Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, onApplyToTray, liveWorld);
+        if (Session.Running && _tree == null)
+        {
+            _tree = host.GetTree();
+            _tree.ProcessFrame += Tick;
+        }
+        _render();
     }
 
     private static void EnsureBuilt(Control host)
@@ -54,12 +128,12 @@ internal static class PlannerModal
         _shell = ModalShell.Build(
             root,
             "CraftingOptPlannerLayer",
-            145,
             UiTextHelper.L("配方筹算规划（跨库存寻优）", "Optimal Recipe Planner"),
             anchorLeft: 0.08f,
             anchorRight: 0.92f,
             anchorTop: 0.07f,
-            anchorBottom: 0.93f);
+            anchorBottom: 0.93f,
+            onClose: Stop);
     }
 
     private static void Rebuild(
@@ -71,9 +145,10 @@ internal static class PlannerModal
         int toolTier,
         CommissionTerms? commission,
         string? preferredOutputId,
-        Action<OptimizationPlan>? onApplyToTray)
+        Func<OptimizationPlan, OptimizeMode, string>? onApplyToTray,
+        Func<WorldSnapshot?>? liveWorld)
     {
-        if (_shell == null) return;
+        if (_shell == null || _refresh is not { } Refresh) return;
         VBoxContainer body = _shell.Body;
         foreach (Node child in body.GetChildren())
         {
@@ -81,22 +156,28 @@ internal static class PlannerModal
             child.QueueFree();
         }
 
-        void Refresh() => Rebuild(host, world, content, recipe, maxDistinctSlots, toolTier, commission, preferredOutputId, onApplyToTray);
 
-        // Controls Bar: Recipe + Grade + Batch + Scope (wrapping HFlowContainer)
+        // The game names a recipe after its weapon class or pill effect, so say what the name is.
+        body.AddChild(ModalShell.MakeWrapLabel(UiTextHelper.L("类别：", "Category: ") + UiTextHelper.T(recipe.DisplayName), UiType.Tier.Action, InkSkin.Rooms.Gold));
+
+        // Controls Bar: Grade + Batch + Scope (wrapping HFlowContainer)
         var ctrlRow = ModalShell.MakeFlow(8, 8);
         body.AddChild(ctrlRow);
 
-        var rLbl = new Label { Text = UiTextHelper.T(recipe.DisplayName), VerticalAlignment = VerticalAlignment.Center };
-        UiType.Apply(rLbl, UiType.Tier.Action);
-        rLbl.AddThemeColorOverride("font_color", InkSkin.Rooms.Gold);
-        ctrlRow.AddChild(rLbl);
+        void Caption(string text)
+        {
+            var label = new Label { Text = text, VerticalAlignment = VerticalAlignment.Center };
+            UiType.Apply(label, UiType.Tier.Caption);
+            label.AddThemeColorOverride("font_color", InkSkin.Rooms.Muted);
+            ctrlRow.AddChild(label);
+        }
 
         // Grade buttons (Auto + 1..maxTier)
         var products = new CraftingService(content).RecipeProducts(recipe);
         var tiers = products.Select(p => Math.Max(1, p.Tier)).Distinct().OrderBy(t => t).ToList();
         if (tiers.Count > 1)
         {
+            Caption(UiTextHelper.L("目标品阶：", "Target tier:"));
             var autoBtn = MakeBtn(UiTextHelper.L("自动品", "Auto"), _targetTier == 0);
             autoBtn.Pressed += () => { _targetTier = 0; _selectedIdx = 0; Refresh(); };
             ctrlRow.AddChild(autoBtn);
@@ -110,6 +191,7 @@ internal static class PlannerModal
         }
 
         // Batch count
+        Caption(UiTextHelper.L("炉数：", "Batches:"));
         foreach (int b in new[] { 1, 3, 5, 10 })
         {
             var bBtn = MakeBtn($"×{b}", _batchCount == b);
@@ -193,11 +275,13 @@ internal static class PlannerModal
             }
         }
 
-        PlannerResult result = RecipePlannerService.Plan(
-            world, content, recipe, maxDistinctSlots, _targetTier, _batchCount, _scope,
-            _targetBias, _targetSpecId,
-            ModConfig.Current.MinQualityTarget, ModConfig.Current.MinQualityChancePct,
-            toolTier, commission, preferredOutputId);
+        if (Session.Result is not { } result)
+        {
+            body.AddChild(ModalShell.MakeWrapLabel(
+                _failure.Length > 0 ? _failure : UiTextHelper.L("正在筹算……", "Calculating…"),
+                UiType.Tier.Body, _failure.Length > 0 ? InkSkin.Rooms.Warning : InkSkin.Rooms.Text));
+            return;
+        }
 
         if (result.Compatibility.Kind != TargetCompatKind.None && !string.IsNullOrEmpty(result.Compatibility.Message))
         {
@@ -227,10 +311,10 @@ internal static class PlannerModal
             int idx = i;
             PlannedRecipeEntry e = result.Entries[i];
             string chip = $"{e.Label}\n" +
-                UiTextHelper.L($"顶{e.Plan.TopPct:0}% | 缺{e.TotalMissingCount}", $"Top {e.Plan.TopPct:0}% | Miss {e.TotalMissingCount}");
+                UiTextHelper.L($"顶{e.LowestTopPct:0}% | 缺{e.TotalMissingCount}", $"Top {e.LowestTopPct:0}% | Miss {e.TotalMissingCount}");
             var pBtn = MakeBtn(chip, i == _selectedIdx);
             pBtn.CustomMinimumSize = new Vector2(180f, 68f);
-            pBtn.Pressed += () => { _selectedIdx = idx; Refresh(); };
+            pBtn.Pressed += () => { _selectedIdx = idx; _render?.Invoke(); };
             planList.AddChild(pBtn);
         }
 
@@ -240,20 +324,16 @@ internal static class PlannerModal
             ? UiTextHelper.ItemName(content, sel.Plan.OutputItemId)
             : UiTextHelper.T(recipe.DisplayName);
 
+        // Trays of a mixed run have their own odds and guarantees, listed below.
+        bool mixed = sel.Batches.Count > 1;
+        string odds = mixed ? string.Empty : UiTextHelper.L("（", " (") + RecipePlannerService.OddsText(sel.Plan) + UiTextHelper.L("）", ")");
         body.AddChild(ModalShell.MakeWrapLabel(
-            UiTextHelper.L(
-                $"方案：{sel.Label} → {UiTextHelper.TierName(sel.Plan.ResolvedTier)} {outName} ×{sel.Plan.Units * sel.BatchCount}（顶阶 {sel.Plan.TopPct:0}% · 均阶 {sel.Plan.ExpectedQuality:0.0} · 废品 {sel.Plan.WastePct:0.#}%）",
-                $"Plan: {sel.Label} -> T{sel.Plan.ResolvedTier} {outName} ×{sel.Plan.Units * sel.BatchCount} (Top {sel.Plan.TopPct:0}% · Avg {sel.Plan.ExpectedQuality:0.0} · Waste {sel.Plan.WastePct:0.#}%)"),
+            UiTextHelper.L("方案：", "Plan: ") + $"{sel.Label} → {UiTextHelper.TierName(sel.Plan.ResolvedTier)} {outName} ×{sel.TotalUnits}{odds}",
             UiType.Tier.Action, InkSkin.Rooms.Gold));
 
-        if (!string.IsNullOrEmpty(sel.Plan.GuaranteedSecondLine) || sel.Plan.GuaranteedSpecialty != null)
+        if (!mixed && RecipePlannerService.GuaranteeText(sel.Plan) is { Length: > 0 } guaranteed)
         {
-            var gParts = new List<string>();
-            if (!string.IsNullOrEmpty(sel.Plan.GuaranteedSecondLine))
-                gParts.Add(UiTextHelper.L($"必定第二条：{UiTextHelper.StatName(sel.Plan.GuaranteedSecondLine)}", $"Line 2: {UiTextHelper.StatName(sel.Plan.GuaranteedSecondLine)}"));
-            if (sel.Plan.GuaranteedSpecialty != null)
-                gParts.Add(UiTextHelper.L($"地域前缀：{sel.Plan.GuaranteedSpecialty.Origin}·{sel.Plan.GuaranteedSpecialty.Name}", $"Prefix: {sel.Plan.GuaranteedSpecialty.Origin}·{sel.Plan.GuaranteedSpecialty.Name}"));
-            body.AddChild(ModalShell.MakeWrapLabel(string.Join("  |  ", gParts), UiType.Tier.Caption, InkSkin.Rooms.Positive));
+            body.AddChild(ModalShell.MakeWrapLabel(guaranteed, UiType.Tier.Caption, InkSkin.Rooms.Positive));
         }
 
         if (!string.IsNullOrEmpty(sel.MultiBatchNote))
@@ -272,7 +352,8 @@ internal static class PlannerModal
                 ? UiTextHelper.L($"缺 {ing.MissingQty} (约{ing.EstAcquisitionStones}灵石)", $"Miss {ing.MissingQty} (~{ing.EstAcquisitionStones}s)")
                 : UiTextHelper.L("已齐备", "Owned");
             var iLbl = ModalShell.MakeWrapLabel(
-                $"  • {UiTextHelper.TierName(ing.Tier)} {ing.ItemName} ×{ing.TotalNeed}  |  {UiTextHelper.L($"有 {ing.OwnedUsable}", $"Own {ing.OwnedUsable}")}  |  {missPart}",
+                $"  • {(ing.Named ? UiTextHelper.TierName(ing.Tier) + " " : "")}{ing.ItemName} ×{ing.TotalNeed}  |  {UiTextHelper.L($"可用 {ing.OwnedUsable}", $"Usable {ing.OwnedUsable}")}"
+                    + (ing.Reserve > 0 ? UiTextHelper.L($"（另留 {ing.Reserve}）", $" (keeps {ing.Reserve})") : "") + $"  |  {missPart}",
                 UiType.Tier.Caption,
                 ing.MissingQty > 0 ? InkSkin.Rooms.Text : InkSkin.Rooms.Positive);
             row.AddChild(iLbl);
@@ -282,7 +363,7 @@ internal static class PlannerModal
             srcBtn.Pressed += () =>
             {
                 var single = MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, Math.Max(1, ing.MissingQty), ModConfig.Current.SourcingSortMode);
-                SourcingModal.Show(host, world, content, single, null, s => MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, Math.Max(1, ing.MissingQty), s));
+                SourcingModal.Show(host, world, content, single, Refresh, s => MaterialSourcingService.BuildSingleItemSummary(world, content, ing.ItemId, Math.Max(1, ing.MissingQty), s));
             };
             row.AddChild(srcBtn);
         }
@@ -307,26 +388,39 @@ internal static class PlannerModal
             srcAllBtn.Pressed += () =>
             {
                 var sum = MaterialSourcingService.BuildSummary(world, content, missingReqs, null, ModConfig.Current.SourcingSortMode);
-                SourcingModal.Show(host, world, content, sum, null, s => MaterialSourcingService.BuildSummary(world, content, missingReqs, null, s));
+                SourcingModal.Show(host, world, content, sum, Refresh, s => MaterialSourcingService.BuildSummary(world, content, missingReqs, null, s));
             };
             foot.AddChild(srcAllBtn);
 
             var addBasketBtn = MakeBtn(UiTextHelper.L("加入采购清单", "Add Missing to List"), false);
             addBasketBtn.Pressed += () =>
             {
-                ShoppingBasket.AddMissing(missingReqs, outName);
-                SourcingModal.ShowBasket(host, world, content);
+                // The list subtracts owned stock itself.
+                foreach (PlannedIngredient i in sel.Ingredients.Where(i => i.MissingQty > 0)) ShoppingBasket.Add(i.ItemId, i.TotalNeed, outName, world);
+                SourcingModal.ShowBasket(host, world, content, Refresh);
             };
             foot.AddChild(addBasketBtn);
         }
 
         if (sel.CanApplyDirectly && onApplyToTray != null)
         {
-            var applyBtn = MakeBtn(UiTextHelper.L("直接填入锻台", "Apply to Crafting Tray"), true);
+            var applyBtn = MakeBtn(mixed
+                ? UiTextHelper.L("用第一种配料替换整盘", "Replace Tray with First Mix")
+                : UiTextHelper.L("用此方案替换整盘", "Replace Tray with Plan"), true);
+            PatchUtil.SetTooltip(applyBtn, UiTextHelper.L("替换整盘原料", "Replaces the whole tray"),
+                UiTextHelper.L("料盘里现有的材料会全部取下，包括手动放入的，再放入此方案。", "Takes everything out of the tray, including what you placed by hand, then places this plan."));
             applyBtn.Pressed += () =>
             {
-                Hide();
-                onApplyToTray(sel.Plan);
+                // The session drops its result when the world or a setting has changed since.
+                Refresh();
+                if (!ReferenceEquals(Session.Result, result))
+                {
+                    _shell?.ShowRefusal(UiTextHelper.L("情况有变，正在重新筹算，请再选一次。", "Something has changed. Planning again; please choose once more."));
+                    return;
+                }
+                string refusal = onApplyToTray(sel.Plan, sel.Mode);
+                if (refusal.Length == 0) Hide();
+                else _shell?.ShowRefusal(refusal);
             };
             foot.AddChild(applyBtn);
         }

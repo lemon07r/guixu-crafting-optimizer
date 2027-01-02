@@ -28,7 +28,7 @@ internal static class PreviewModal
         OptimizationPlan placedPlan,
         OptimizationPlan proposedPlan,
         IReadOnlyDictionary<OptimizeMode, OptimizationPlan> modeComparison,
-        Action<OptimizeMode, bool>? onApplyMode = null)
+        Func<OptimizeMode, OptimizationPlan, bool, string>? onApplyMode = null)
     {
         EnsureBuilt(host);
         if (_shell == null) return;
@@ -51,7 +51,6 @@ internal static class PreviewModal
         _shell = ModalShell.Build(
             root,
             "CraftingOptPreviewLayer",
-            144,
             UiTextHelper.L("炼制结果预览与方案对比", "Crafting Outcome Preview & Mode Comparison"),
             anchorLeft: 0.12f,
             anchorRight: 0.88f,
@@ -65,7 +64,7 @@ internal static class PreviewModal
         OptimizationPlan placedPlan,
         OptimizationPlan proposedPlan,
         IReadOnlyDictionary<OptimizeMode, OptimizationPlan> modeComparison,
-        Action<OptimizeMode, bool>? onApplyMode)
+        Func<OptimizeMode, OptimizationPlan, bool, string>? onApplyMode)
     {
         if (_shell == null) return;
         VBoxContainer body = _shell.Body;
@@ -112,7 +111,7 @@ internal static class PreviewModal
         OptimizationRequest baseReq,
         OptimizationPlan plan,
         RichCraftPreview rich,
-        Action<OptimizeMode, bool>? onApplyMode)
+        Func<OptimizeMode, OptimizationPlan, bool, string>? onApplyMode)
     {
         if (_shell == null) return;
         VBoxContainer body = _shell.Body;
@@ -242,8 +241,7 @@ internal static class PreviewModal
                 ? UiTextHelper.L($"期望售价 {rich.ExpectedSaleStones:0} | 期望净赚 {(rich.ExpectedNetProfit >= 0 ? "+" : "")}{rich.ExpectedNetProfit:0} 灵石",
                     $"Est. Sell {rich.ExpectedSaleStones:0} | Net {(rich.ExpectedNetProfit >= 0 ? "+" : "")}{rich.ExpectedNetProfit:0} stones")
                 : UiTextHelper.L("不可售 / 无市场售价", "Not sold / no market price");
-            AddKvRow(UiTextHelper.L("用料估值 / 单件成本", "Input Value / Cost per Unit"),
-                UiTextHelper.L($"{rich.TotalBaseCost} 灵石（单件 {rich.CostPerSuccessUnit:0.#}）", $"{rich.TotalBaseCost} ({rich.CostPerSuccessUnit:0.#}/unit)"));
+            AddKvRow(UiTextHelper.L("用料估值 / 单件成本", "Input Value / Cost per Unit"), CraftPreviewBuilder.CostText(rich, baseReq.CommissionFee(rich.ResolvedTier)));
             AddKvRow(UiTextHelper.L("期望收益", "Expected Return"), profitStr,
                 rich.ExpectedNetProfit >= 0 ? InkSkin.Rooms.Positive : InkSkin.Rooms.Warning);
         }
@@ -280,8 +278,7 @@ internal static class PreviewModal
             var applyBtn = MakeButton(UiTextHelper.L("应用此筹算方案到锻台", "Apply Proposed Plan to Tray"), true);
             applyBtn.Pressed += () =>
             {
-                Hide();
-                onApplyMode(baseReq.Mode, true);
+                ShowRefusalOrHide(onApplyMode(baseReq.Mode, plan, true));
             };
             body.AddChild(applyBtn);
         }
@@ -291,7 +288,7 @@ internal static class PreviewModal
         Control host,
         OptimizationRequest baseReq,
         IReadOnlyDictionary<OptimizeMode, OptimizationPlan> modeComparison,
-        Action<OptimizeMode, bool>? onApplyMode)
+        Func<OptimizeMode, OptimizationPlan, bool, string>? onApplyMode)
     {
         if (_shell == null) return;
         VBoxContainer body = _shell.Body;
@@ -356,12 +353,17 @@ internal static class PreviewModal
                 applyBtn.CustomMinimumSize = new Vector2(100f, 44f);
                 applyBtn.Pressed += () =>
                 {
-                    Hide();
-                    onApplyMode(mode, true);
+                    ShowRefusalOrHide(onApplyMode(mode, plan, true));
                 };
                 row.AddChild(applyBtn);
             }
         }
+    }
+
+    private static void ShowRefusalOrHide(string refusal)
+    {
+        if (refusal.Length == 0) Hide();
+        else _shell?.ShowRefusal(refusal);
     }
 
     private static Button MakeButton(string text, bool active)

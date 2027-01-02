@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Xgame.Application.Contracts;
 using Xgame.Domain.Content;
+using Xgame.Domain.World;
 using Xgame.GodotPresentation.Ui;
 
 namespace CraftingOptimizer;
@@ -10,6 +11,9 @@ public static class UiTextHelper
 {
     public static bool ForceEnglish { get; set; }
     public static bool DisableGodotIcalls { get; set; }
+
+    /// <summary>Stands in for the game's translation table where Godot is not running.</summary>
+    internal static Func<string, string>? HeadlessTable { get; set; }
 
     public static bool IsEnglish => ForceEnglish || (!DisableGodotIcalls && UiText.English);
 
@@ -23,7 +27,7 @@ public static class UiTextHelper
         }
         if (DisableGodotIcalls)
         {
-            return zhText;
+            return HeadlessTable?.Invoke(zhText) ?? zhText;
         }
         try
         {
@@ -40,6 +44,18 @@ public static class UiTextHelper
         ItemDefinition? def = content.Items.Find(itemId);
         return def != null ? T(def.DisplayName) : itemId;
     }
+
+    /// <summary>Hides the name of something the player carries but has not appraised, as the game's own bag does.</summary>
+    public static string OwnedItemName(WorldSnapshot world, IContentCatalog content, ItemDefinition item) =>
+        T(GameCompat.Knows(world, content, item.Id) ? item.DisplayName : GameCompat.UnknownName(item));
+
+    /// <summary>Whether the game tells the player what a material is: it is appraised, or a shop the player knows sells it.</summary>
+    public static bool IsNamed(WorldSnapshot world, IContentCatalog content, string itemId) =>
+        GameCompat.Knows(world, content, itemId) || MaterialSourcingService.InspectAcquisition(world, content, itemId).TotalShopStock > 0;
+
+    /// <summary>A material's name, or the game's name for an unappraised one.</summary>
+    public static string MaterialName(WorldSnapshot world, IContentCatalog content, string itemId, bool disclosed = false) =>
+        disclosed || content.Items.Find(itemId) is not { } item || IsNamed(world, content, itemId) ? ItemName(content, itemId) : T(GameCompat.UnknownName(item));
 
     public static string TierName(int tier) => tier switch
     {

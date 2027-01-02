@@ -50,6 +50,10 @@ internal static class CraftingUiPatches
         PatchUtil.SafeFieldRef<BuildingRoomScene, LocationSlotDefinition?>("_slot");
     private static readonly PropertyInfo? RoomForgeTrayStaleProp =
         AccessTools.Property(typeof(BuildingRoomScene), "ForgeTrayStale");
+    private static readonly AccessTools.FieldRef<BuildingRoomScene, bool>? RoomAuxWonderRef =
+        PatchUtil.SafeFieldRef<BuildingRoomScene, bool>("_auxWonder");
+    private static readonly AccessTools.FieldRef<BuildingRoomScene, bool>? RoomBusyRef =
+        PatchUtil.SafeFieldRef<BuildingRoomScene, bool>("_busy");
     private static readonly AccessTools.FieldRef<BuildingRoomScene, bool>? RoomTrayRef =
         PatchUtil.SafeFieldRef<BuildingRoomScene, bool>("_tray");
 
@@ -106,10 +110,17 @@ internal static class CraftingUiPatches
 
     private static string? _lastHoveredItemId;
     private static WeakReference<ItemTooltip>? _lastTooltip;
+    private static bool _lastTooltipDisclosed;
+
+    // Redoing the whole tray needs two hooks: Fill clears the tray, then ForgeTopUp plans the new one.
+    internal static bool CanRedoForge;
+    internal static bool CanRedoAlchemy;
+
+    internal static int SettingsRevision { get; private set; }
 
     public static void Apply(Harmony harmony)
     {
-        PatchUtil.TryPatch(harmony,
+        bool topUp = PatchUtil.TryPatch(harmony,
             AccessTools.Method(typeof(CraftingService), nameof(CraftingService.ForgeTopUp)),
             typeof(CraftingUiPatches), prefix: nameof(BeforeForgeTopUp));
 
@@ -133,13 +144,15 @@ internal static class CraftingUiPatches
             AccessTools.Method(typeof(BuildingRoomScene), "BuildForgeWorkspace"),
             typeof(CraftingUiPatches), postfix: nameof(AfterBuildForgeWorkspace));
 
-        PatchUtil.TryPatch(harmony,
+        bool fillForge = PatchUtil.TryPatch(harmony,
             AccessTools.Method(typeof(BuildingRoomScene), "FillForge"),
-            typeof(CraftingUiPatches), prefix: nameof(BeforeFillForge), postfix: nameof(AfterFillForge));
+            typeof(CraftingUiPatches), prefix: nameof(BeforeFillForge), finalizer: nameof(AfterFillForge));
 
-        PatchUtil.TryPatch(harmony,
+        bool fillAlchemy = PatchUtil.TryPatch(harmony,
             AccessTools.Method(typeof(BuildingRoomScene), "FillAlchemy"),
-            typeof(CraftingUiPatches), prefix: nameof(BeforeFillAlchemy), postfix: nameof(AfterFillAlchemy));
+            typeof(CraftingUiPatches), prefix: nameof(BeforeFillAlchemy), finalizer: nameof(AfterFillAlchemy));
+
+        SetRedoHooks(topUp, fillForge && RoomForgeInputsRef != null, fillAlchemy && RoomAlchemyInputsRef != null);
 
         PatchUtil.TryPatch(harmony,
             AccessTools.Method(typeof(BuildingRoomScene), "AddForgeNeeds"),
@@ -164,20 +177,34 @@ internal static class CraftingUiPatches
         PatchUtil.TryPatch(harmony,
             AccessTools.Method(typeof(ItemTooltip), nameof(ItemTooltip.Present)),
             typeof(CraftingUiPatches), postfix: nameof(AfterTooltipPresent));
+
+        PatchUtil.TryPatch(harmony,
+            AccessTools.Method(typeof(ItemTooltip), nameof(ItemTooltip.PresentItem)),
+            typeof(CraftingUiPatches), postfix: nameof(AfterTooltipPresentItem));
     }
+
+    internal static void SetRedoHooks(bool topUp, bool fillForge, bool fillAlchemy)
+    {
+        CanRedoForge = topUp && fillForge;
+        CanRedoAlchemy = topUp && fillAlchemy;
+    }
+
+    private static bool WantsFullTray(bool installed) => installed
+        && (ModConfig.Current.FullTrayReoptimize || (!UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift)));
 
     internal static OptimizeMode EffectiveMode => ActiveState.ModeOverride ?? ModConfig.Current.Mode;
 
-    public static string? GetHoveredItemId()
-    {
-        if (string.IsNullOrEmpty(_lastHoveredItemId)) return null;
-        if (_lastTooltip != null && _lastTooltip.TryGetTarget(out ItemTooltip? tip)
-            && GodotObject.IsInstanceValid(tip) && tip.Visible)
-        {
-            return _lastHoveredItemId;
-        }
-        return null;
-    }
+    /// <summary>The item whose tooltip is on screen, known to the player or not.</summary>
+    public static string? HoveredItemId =>
+        !string.IsNullOrEmpty(_lastHoveredItemId) && _lastTooltip != null && _lastTooltip.TryGetTarget(out ItemTooltip? tip)
+            && GodotObject.IsInstanceValid(tip) && tip.IsVisibleInTree() ? _lastHoveredItemId : null;
+
+    public static bool MayNameHovered(WorldSnapshot world, IContentCatalog content) =>
+        HoveredItemId is { } id && MayName(world, content, id, _lastTooltipDisclosed);
+
+    /// <summary>Whether the tooltip itself shows what the item is: the player knows it, or a shop tells.</summary>
+    internal static bool MayName(WorldSnapshot world, IContentCatalog content, string itemId, bool disclosed) =>
+        disclosed || GameCompat.Knows(world, content, itemId);
 
     private static OptimizationRequest BuildCraftContext(
         WorldSnapshot? world,
@@ -192,8 +219,7 @@ internal static class CraftingUiPatches
         CommissionTerms? commission,
         string? preferredOutputId,
         bool frugal,
-        bool computeVanillaSavings,
-        bool forceFullReoptimize = false)
+        bool computeVanillaSavings)
     {
         return new OptimizationRequest(
             World: world,
@@ -213,7 +239,7 @@ internal static class CraftingUiPatches
             ComputeVanillaSavings: computeVanillaSavings,
             MinQualityTarget: ModConfig.Current.MinQualityTarget,
             MinQualityChancePct: ModConfig.Current.MinQualityChancePct,
-            FullTrayReoptimize: forceFullReoptimize || ModConfig.Current.FullTrayReoptimize,
+            FullTrayReoptimize: ModConfig.Current.FullTrayReoptimize,
             StrictTargets: ModConfig.Current.StrictTargets) { Commission = commission };
     }
 
@@ -231,12 +257,14 @@ internal static class CraftingUiPatches
 
     internal static void SettingsChanged()
     {
+        SettingsRevision++;
         ActiveState.LastPlan = null;
         _alchemyPreview = default;
         if (_activeRoom != null && GodotObject.IsInstanceValid(_activeRoom) && _activeRoom.IsInsideTree())
         {
             RoomRequestRefresh?.Invoke(_activeRoom, null);
         }
+        PlannerModal.SettingsChanged();
     }
 
     private static int GetRoomSlots(BuildingRoomScene room, IContentCatalog content, bool isAlchemy)
@@ -250,84 +278,60 @@ internal static class CraftingUiPatches
         return Math.Max(1, content.CraftModel.Bench.SlotsForToolTier(toolTier));
     }
 
+    private static bool IsBusy(BuildingRoomScene room) => RoomBusyRef?.Invoke(room) ?? false;
+
+    /// <summary>Whether Fill is answered by this mod. Otherwise the game fills by its own rules, so the tray must not be cleared for it.</summary>
+    internal static bool SolverFills(bool auxWonder) =>
+        ModConfig.Current.Enabled && ModConfig.Current.ReplaceVanillaFill && !auxWonder && EffectiveMode != OptimizeMode.Vanilla && CraftingContentRef != null;
+
     private static bool BeforeFillForge(BuildingRoomScene __instance)
     {
         _savedForgeInputs = null;
-        if (ModConfig.Current.Enabled && ModConfig.Current.ReplaceVanillaFill && EffectiveMode != OptimizeMode.Vanilla
-            && (ModConfig.Current.FullTrayReoptimize || (!UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift)))
-            && RoomForgeInputsRef != null)
+        if (SolverFills(auxWonder: false) && WantsFullTray(CanRedoForge)
+            && RoomForgeInputsRef != null && !IsBusy(__instance) && RoomForgeTrayStaleProp?.GetValue(__instance) is not true)
         {
             var inputs = RoomForgeInputsRef(__instance);
-            if (inputs.Any(x => x.HasValue))
-            {
-                _savedForgeInputs = new List<(string ItemId, int Quantity)?>(inputs);
-            }
+            _savedForgeInputs = new List<(string ItemId, int Quantity)?>(inputs);
             for (int i = 0; i < inputs.Count; i++) inputs[i] = null;
         }
         return true;
     }
 
-    private static void AfterFillForge(BuildingRoomScene __instance)
+    private static void AfterFillForge(BuildingRoomScene __instance, Exception? __exception)
     {
-        try
-        {
-            if (_savedForgeInputs != null && _savedForgeInputs.Count > 0 && RoomForgeInputsRef != null)
-            {
-                var inputs = RoomForgeInputsRef(__instance);
-                if (inputs.All(x => !x.HasValue))
-                {
-                    while (inputs.Count < _savedForgeInputs.Count) inputs.Add(null);
-                    for (int i = 0; i < _savedForgeInputs.Count; i++)
-                    {
-                        inputs[i] = _savedForgeInputs[i];
-                    }
-                }
-            }
-        }
-        finally
-        {
-            _savedForgeInputs = null;
-        }
+        var saved = _savedForgeInputs;
+        _savedForgeInputs = null;
+        if (saved != null && RoomForgeInputsRef != null) RestoreTray(RoomForgeInputsRef(__instance), saved, __exception != null);
+    }
+
+    /// <summary>Puts the old tray back when Fill failed halfway or found nothing to place.</summary>
+    internal static void RestoreTray(List<(string ItemId, int Quantity)?> inputs, IReadOnlyList<(string ItemId, int Quantity)?> saved, bool failed)
+    {
+        if (!failed && inputs.Any(x => x.HasValue)) return;
+        int slots = Math.Max(inputs.Count, saved.Count);
+        inputs.Clear();
+        inputs.AddRange(saved);
+        while (inputs.Count < slots) inputs.Add(null);
     }
 
     private static bool BeforeFillAlchemy(BuildingRoomScene __instance)
     {
         _savedAlchemyInputs = null;
-        if (ModConfig.Current.Enabled && ModConfig.Current.ReplaceVanillaFill && EffectiveMode != OptimizeMode.Vanilla
-            && (ModConfig.Current.FullTrayReoptimize || (!UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift)))
-            && RoomAlchemyInputsRef != null)
+        if (SolverFills(RoomAuxWonderRef?.Invoke(__instance) ?? true) && WantsFullTray(CanRedoAlchemy)
+            && RoomAlchemyInputsRef != null && !IsBusy(__instance))
         {
             var inputs = RoomAlchemyInputsRef(__instance);
-            if (inputs.Any(x => x.HasValue))
-            {
-                _savedAlchemyInputs = new List<(string ItemId, int Quantity)?>(inputs);
-            }
+            _savedAlchemyInputs = new List<(string ItemId, int Quantity)?>(inputs);
             for (int i = 0; i < inputs.Count; i++) inputs[i] = null;
         }
         return true;
     }
 
-    private static void AfterFillAlchemy(BuildingRoomScene __instance)
+    private static void AfterFillAlchemy(BuildingRoomScene __instance, Exception? __exception)
     {
-        try
-        {
-            if (_savedAlchemyInputs != null && _savedAlchemyInputs.Count > 0 && RoomAlchemyInputsRef != null)
-            {
-                var inputs = RoomAlchemyInputsRef(__instance);
-                if (inputs.All(x => !x.HasValue))
-                {
-                    while (inputs.Count < _savedAlchemyInputs.Count) inputs.Add(null);
-                    for (int i = 0; i < _savedAlchemyInputs.Count; i++)
-                    {
-                        inputs[i] = _savedAlchemyInputs[i];
-                    }
-                }
-            }
-        }
-        finally
-        {
-            _savedAlchemyInputs = null;
-        }
+        var saved = _savedAlchemyInputs;
+        _savedAlchemyInputs = null;
+        if (saved != null && RoomAlchemyInputsRef != null) RestoreTray(RoomAlchemyInputsRef(__instance), saved, __exception != null);
     }
 
     private static bool BeforeForgeTopUp(
@@ -342,19 +346,15 @@ internal static class CraftingUiPatches
         bool frugal,
         ref IReadOnlyList<(string ItemId, int Quantity)> __result)
     {
-        if (CraftOptimizer.BypassTopUpPatch || !ModConfig.Current.Enabled || !ModConfig.Current.ReplaceVanillaFill || wonder)
+        if (CraftOptimizer.BypassTopUpPatch || !SolverFills(wonder))
         {
             return true;
         }
         OptimizeMode mode = EffectiveMode;
-        if (mode == OptimizeMode.Vanilla || CraftingContentRef == null)
-        {
-            return true;
-        }
 
         try
         {
-            IContentCatalog content = CraftingContentRef(__instance);
+            IContentCatalog content = CraftingContentRef!(__instance);
             int targetTier = ActiveState.TargetTierOverride > 0
                 ? ActiveState.TargetTierOverride
                 : (requiredTier > 0 ? requiredTier : preferredTier);
@@ -377,9 +377,10 @@ internal static class CraftingUiPatches
                 }
             }
 
-            bool shiftHeld = !UiTextHelper.DisableGodotIcalls && Input.IsKeyPressed(Key.Shift);
+            // Without the room's Fill hook the old tray stays, so a plan that ignores it would be added on top.
+            bool redo = WantsFullTray(recipe.CraftDiscipline == "炼丹" ? CanRedoAlchemy : CanRedoForge);
             var req = BuildCraftContext(world, owner, content, recipe, placed, slots, mode, targetTier,
-                toolTier, commission, prefOut, frugal, computeVanillaSavings: false, forceFullReoptimize: shiftHeld);
+                toolTier, commission, prefOut, frugal, computeVanillaSavings: false) with { FullTrayReoptimize = redo };
             OptimizationPlan plan = CraftOptimizer.Optimize(req);
             ActiveState.LastPlan = plan;
 
@@ -889,6 +890,7 @@ internal static class CraftingUiPatches
                     : null;
 
                 var reqs = new List<MissingRequirement>();
+                var named = mats?.Select(m => m.ItemId).Where(id => !string.IsNullOrEmpty(id)).ToList();
                 for (int i = 0; i < check.Needs.Count; i++)
                 {
                     HomeUpgradeNeed need = check.Needs[i];
@@ -921,9 +923,9 @@ internal static class CraftingUiPatches
                 var extra = reqs.Count == 0
                     ? check.Needs.Select(n => n.IconItemId).Where(id => !string.IsNullOrEmpty(id)).ToList()
                     : null;
-                var sum = MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, ModConfig.Current.SourcingSortMode);
+                var sum = MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, ModConfig.Current.SourcingSortMode, disclosed: named);
                 SourcingModal.Show(__instance, world, ctx.Content, sum, null,
-                    s => MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, s));
+                    s => MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, s, disclosed: named));
             });
 
             int idx = matGrid.GetIndex();
@@ -955,6 +957,7 @@ internal static class CraftingUiPatches
                 int matTier = preview.MaterialTier;
                 var matIds = ctx.Content.Items.All
                     .Where(d => d.Tier == matTier && d.Rarity != "wonder" && ForgeRules.IsMaterial(d, ctx.Content.CraftModel.ForgeRules))
+                    .OrderByDescending(d => GameCompat.Knows(world, ctx.Content, d.Id))
                     .Select(d => d.Id).Take(6).ToList();
                 int placedQty = reqObj.Materials.Sum(m => m.Quantity);
                 if (preview.Pieces > placedQty && matIds.Count > 0)
@@ -965,6 +968,7 @@ internal static class CraftingUiPatches
                 {
                     var wIds = ctx.Content.Items.All
                         .Where(d => d.Tier == matTier && ItemTaxonomy.IsWonderMaterial(d))
+                        .OrderByDescending(d => GameCompat.Knows(world, ctx.Content, d.Id))
                         .Select(d => d.Id).Take(6).ToList();
                     if (wIds.Count > 0)
                     {
@@ -1010,10 +1014,11 @@ internal static class CraftingUiPatches
                         reqs.Add(new MissingRequirement(UiTextHelper.ItemName(ctx.Content, c.ItemId), tier, shortQ, new[] { c.ItemId }, false));
                     }
                 }
+                var named = costs.Select(c => c.ItemId).ToList();
                 var extra = reqs.Count == 0 ? costs.Select(c => c.ItemId).ToList() : null;
-                var sum = MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, ModConfig.Current.SourcingSortMode);
+                var sum = MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, ModConfig.Current.SourcingSortMode, disclosed: named);
                 SourcingModal.Show(__instance, world, ctx.Content, sum, null,
-                    s => MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, s));
+                    s => MaterialSourcingService.BuildSummary(world, ctx.Content, reqs, extra, s, disclosed: named));
             });
 
             int idx = grindBtn.GetIndex();
@@ -1051,9 +1056,9 @@ internal static class CraftingUiPatches
                 ScreenContext ctx = CodexContextRef(__instance);
                 WorldSnapshot? w = ctx.GetActiveWorld();
                 if (w == null) return;
-                var sum = MaterialSourcingService.BuildSingleItemSummary(w, ctx.Content, itemId, 0, ModConfig.Current.SourcingSortMode);
+                var sum = MaterialSourcingService.BuildSingleItemSummary(w, ctx.Content, itemId, 0, ModConfig.Current.SourcingSortMode, disclosed: true);
                 SourcingModal.Show(__instance, w, ctx.Content, sum, null,
-                    s => MaterialSourcingService.BuildSingleItemSummary(w, ctx.Content, itemId, 0, s));
+                    s => MaterialSourcingService.BuildSingleItemSummary(w, ctx.Content, itemId, 0, s, disclosed: true));
             };
 
             if (parent is BoxContainer box)
@@ -1086,12 +1091,20 @@ internal static class CraftingUiPatches
 
     private static void AfterTooltipPresent(ItemTooltip __instance, string internalId)
     {
+        _lastTooltipDisclosed = false;
         if (!string.IsNullOrEmpty(internalId))
         {
             _lastHoveredItemId = internalId;
             _lastTooltip = new WeakReference<ItemTooltip>(__instance);
         }
+        else if (_lastTooltip != null && _lastTooltip.TryGetTarget(out ItemTooltip? tip) && ReferenceEquals(tip, __instance))
+        {
+            _lastHoveredItemId = null;
+        }
     }
+
+    // PresentItem calls Present, so this runs last.
+    private static void AfterTooltipPresentItem(bool shopGood) => _lastTooltipDisclosed = shopGood;
 
     private static void OpenPreviewFor(
         BuildingRoomScene room,
@@ -1115,19 +1128,13 @@ internal static class CraftingUiPatches
         OptimizationPlan proposedPlan = CraftOptimizer.Optimize(proposal);
         var comparison = CraftOptimizer.CompareModes(proposal);
 
-        PreviewModal.Show(room, req, placedPlan, proposedPlan, comparison, (chosenMode, fillNow) =>
+        PreviewModal.Show(room, req, placedPlan, proposedPlan, comparison, (chosenMode, shown, fillNow) =>
         {
             ActiveState.ModeOverride = chosenMode;
             ActiveState.LastPlan = null;
-            if (fillNow)
-            {
-                var applyPlan = CraftOptimizer.Optimize(req with { Mode = chosenMode, FullTrayReoptimize = true });
-                if (applyPlan.CanCraft)
-                {
-                    ApplyPlanToRoom(room, applyPlan, isAlchemy);
-                }
-            }
+            string refusal = fillNow ? ApplyPlanToRoom(room, recipe, shown, chosenMode, isAlchemy) : string.Empty;
             if (GodotObject.IsInstanceValid(room)) RoomRequestRefresh?.Invoke(room, null);
+            return refusal;
         });
     }
 
@@ -1144,41 +1151,35 @@ internal static class CraftingUiPatches
         string? prefPick = RoomForgePickRef?.Invoke(room);
 
         PlannerModal.Show(room, world, content, recipe, slots, ActiveState.TargetTierOverride,
-            toolTier, commission, prefPick, plan =>
-            {
-                ApplyPlanToRoom(room, plan, isAlchemy);
-                if (GodotObject.IsInstanceValid(room)) RoomRequestRefresh?.Invoke(room, null);
-            });
+            toolTier, commission, prefPick, (plan, mode) => ApplyPlanToRoom(room, recipe, plan, mode, isAlchemy),
+            () => GodotObject.IsInstanceValid(room) ? RoomContextRef?.Invoke(room).GetActiveWorld() : null);
     }
 
-    private static void ApplyPlanToRoom(BuildingRoomScene room, OptimizationPlan plan, bool isAlchemy)
+    /// <summary>Returns why the plan cannot be placed, or an empty string. The tray changes only on success.</summary>
+    private static string ApplyPlanToRoom(BuildingRoomScene room, CraftingRecipeDefinition recipe, OptimizationPlan plan, OptimizeMode mode, bool isAlchemy)
     {
-        var listRef = isAlchemy ? RoomAlchemyInputsRef : RoomForgeInputsRef;
-        if (listRef == null) return;
-        List<(string ItemId, int Quantity)?> inputs = listRef(room);
-        for (int i = 0; i < inputs.Count; i++)
+        string unavailable = UiTextHelper.L("炼制房间已变化，请重新打开。", "The crafting room has changed. Open this window again.");
+        if (!GodotObject.IsInstanceValid(room) || (isAlchemy ? RoomAlchemyInputsRef : RoomForgeInputsRef) is not { } listRef
+            || RoomContextRef == null || RoomSlotRef?.Invoke(room) is not { } facility
+            || (isAlchemy ? RoomRecipeRef : RoomWorkRecipeRef)?.Invoke(room)?.Id != recipe.Id) return unavailable;
+        if (IsBusy(room)) return UiTextHelper.L("正在炼制，完成后再放料。", "Crafting is in progress. Try again when it ends.");
+        try
         {
-            inputs[i] = null;
+            ScreenContext ctx = RoomContextRef(room);
+            if (ctx.GetActiveWorld() is not { } world) return unavailable;
+            var placedNow = ProposalTray(room, listRef(room).Where(x => x.HasValue).Select(x => x!.Value).ToList(), isAlchemy);
+            var (tray, refusal) = TrayBuilder.Build(world, ctx.Content, facility.Id, recipe, plan.Inputs, GetRoomSlots(room, ctx.Content, isAlchemy),
+                RoomToolRef?.Invoke(room), RoomCommissionedRef?.Invoke(room) ?? false, isAlchemy ? null : RoomForgePickRef?.Invoke(room), placedNow, mode);
+            if (tray == null) return refusal;
+
+            List<(string ItemId, int Quantity)?> inputs = listRef(room);
+            inputs.Clear();
+            inputs.AddRange(tray);
         }
-        MethodInfo? targetSlotMethod = isAlchemy ? RoomAlchemyTargetSlot : RoomForgeTargetSlot;
-        foreach (var (itemId, qty) in plan.Inputs)
+        catch (Exception ex)
         {
-            if (qty <= 0) continue;
-            int slot = (targetSlotMethod?.Invoke(room, new object[] { itemId, -1 }) as int?) ?? -1;
-            if (slot < 0)
-            {
-                slot = inputs.FindIndex(x => !x.HasValue);
-            }
-            if (slot >= 0)
-            {
-                while (inputs.Count <= slot) inputs.Add(null);
-                int existingQty = inputs[slot]?.ItemId == itemId ? inputs[slot]!.Value.Quantity : 0;
-                inputs[slot] = (itemId, existingQty + qty);
-            }
-            else
-            {
-                inputs.Add((itemId, qty));
-            }
+            Console.WriteLine("GUIXU_CRAFTING_OPT_APPLY_ERR: " + ex.Message);
+            return unavailable;
         }
         if (isAlchemy)
         {
@@ -1188,6 +1189,8 @@ internal static class CraftingUiPatches
         {
             RoomMarkForgeTray?.Invoke(room, null);
         }
+        RoomRequestRefresh?.Invoke(room, null);
+        return string.Empty;
     }
 
     private static void OpenSourcingFor(
@@ -1227,14 +1230,14 @@ internal static class CraftingUiPatches
             }
         }
 
-        SourcingSummary summary = MaterialSourcingService.BuildSummary(world, content, plan.Missing, extra, ModConfig.Current.SourcingSortMode);
+        SourcingSummary summary = MaterialSourcingService.BuildSummary(world, content, plan.Missing, extra, ModConfig.Current.SourcingSortMode, fillReserve: true);
         SourcingModal.Show(room, world, content, summary, () =>
         {
             if (GodotObject.IsInstanceValid(room))
             {
                 RoomRequestRefresh?.Invoke(room, null);
             }
-        }, sort => MaterialSourcingService.BuildSummary(world, content, plan.Missing, extra, sort));
+        }, sort => MaterialSourcingService.BuildSummary(world, content, plan.Missing, extra, sort, fillReserve: true));
     }
 
     private static void UpdateFrugalTooltip(Control root)

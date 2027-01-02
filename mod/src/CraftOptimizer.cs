@@ -219,16 +219,16 @@ public static class CraftOptimizer
                 return new TargetCompatibility(
                     TargetCompatKind.AutoSynergy,
                     UiTextHelper.L(
-                        $"「{spec.Name}」产地料本身偏向{statName}，放过半即可同时锁定产区词缀与第二条。",
-                        $"'{spec.Name}' material already biases {statName}; >50% satisfies both prefix and 2nd line."));
+                        $"「{UiTextHelper.T(spec.Name)}」产地料本身偏向{statName}，放过半即可同时锁定产区词缀与第二条。",
+                        $"'{UiTextHelper.T(spec.Name)}' material already biases {statName}; >50% satisfies both prefix and 2nd line."));
             }
             string specBiasName = UiTextHelper.StatName(specBias);
             string targetBiasName = UiTextHelper.StatName(targetStatBias);
             return new TargetCompatibility(
                 TargetCompatKind.Incompatible,
                 UiTextHelper.L(
-                    $"无法兼得：「{spec.Name}」需单种料过半（偏向{specBiasName}），与「{targetBiasName}」过半互斥。",
-                    $"Incompatible: '{spec.Name}' requires >50% of one {specBiasName}-biased item, which conflicts with >50% {targetBiasName}."));
+                    $"无法兼得：「{UiTextHelper.T(spec.Name)}」需单种料过半（偏向{specBiasName}），与「{targetBiasName}」过半互斥。",
+                    $"Incompatible: '{UiTextHelper.T(spec.Name)}' requires >50% of one {specBiasName}-biased item, which conflicts with >50% {targetBiasName}."));
         }
 
         return new TargetCompatibility(TargetCompatKind.Compatible, string.Empty);
@@ -578,7 +578,7 @@ public static class CraftOptimizer
                 int usable = fillCands.Where(c => slot.Accepts(c.Def)).Sum(c => c.Available);
                 if (usable >= need) continue;
                 bool blocked = blockedItems.Any(id => items.Find(id) is ItemDefinition d && slot.Accepts(d));
-                missing.Add(new MissingRequirement(slot.Role, 0, need - usable,
+                missing.Add(new MissingRequirement(slot.Name, 0, need - usable,
                     items.All.Where(slot.Accepts).Select(d => d.Id).Take(12).ToList(),
                     blocked,
                     blocked
@@ -671,7 +671,7 @@ public static class CraftOptimizer
 
                 bool bears = picked != null && ItemQualityRules.Bears(picked, content.CombatModel.Gear ?? GearLinesDefinition.Empty);
                 bool effQualOk = !bears || qualOk;
-                double obj = ScoreObjective(req, forge, kind, combined, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
+                double obj = ScoreObjective(req, forge, kind, combined, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market) - FrugalPenalty(req, combined);
 
                 if ((effQualOk && !globalQualOk) || (effQualOk == globalQualOk && obj > globalBestObj))
                 {
@@ -704,7 +704,7 @@ public static class CraftOptimizer
             : curAvail < needEst
                 ? UiTextHelper.L($"总数量不足（需要 {needEst}，可用 {curAvail}）", $"Insufficient quantity (need {needEst}, avail {curAvail})")
                 : UiTextHelper.L("无法满足品阶或槽位限制", "Cannot satisfy grade or distinct-slot constraints");
-        missing.Add(new MissingRequirement(fillSlot.Role, targetTier, Math.Max(1, needEst - curAvail),
+        missing.Add(new MissingRequirement(fillSlot.Name, targetTier, Math.Max(1, needEst - curAvail),
             items.All.Where(d => fillSlot.Accepts(d) && d.Tier >= targetTier).Select(d => d.Id).Take(12).ToList(),
             fillCands.Any(c => c.BlockedByProtection),
             reason));
@@ -849,7 +849,7 @@ public static class CraftOptimizer
                             okAll = false;
                             if (configs.Count == 1)
                             {
-                                missing.Add(new MissingRequirement(cc, 0, 1,
+                                missing.Add(new MissingRequirement(slot.Name, 0, 1,
                                     items.All.Where(d => slot.Accepts(d) && d.CraftClass == cc).Select(d => d.Id).Take(10).ToList(),
                                     cands.Any(c => c.BlockedByProtection),
                                     UiTextHelper.L("槽位需要此类别材料", "Slot requires item of this class")));
@@ -876,11 +876,22 @@ public static class CraftOptimizer
                 }
 
                 int rem = need - cur;
-                // Keep the cheapest candidate per tier and rarity: even in tier-free slots, higher tiers and rares add score.
+                // Keep the cheapest of each tier and rarity that can fill the slot together: even in tier-free slots, higher
+                // tiers and rares add score. One already in the tray is kept too, because it takes no new position.
+                IEnumerable<CandItem> Cheapest(IEnumerable<CandItem> group)
+                {
+                    int left = rem;
+                    foreach (CandItem c in group.OrderBy(c => c.EffectiveCost))
+                    {
+                        if (left > 0 || seedMap.ContainsKey(c.Def.Id)) yield return c;
+                        left -= Math.Max(0, c.Available - seedMap.GetValueOrDefault(c.Def.Id));
+                    }
+                }
                 var reps = cands.Where(c => !onePosition || (c.Available >= need && (cur == 0 || seedMap.ContainsKey(c.Def.Id)))).GroupBy(c => (c.Tier, c.IsWonder, c.IsRare))
-                    .Select(g => g.OrderByDescending(c => seedMap.ContainsKey(c.Def.Id)).ThenBy(c => c.EffectiveCost).First())
-                    .OrderBy(c => c.EffectiveCost)
+                    .OrderBy(g => g.Min(c => c.EffectiveCost))
                     .Take(6)
+                    .SelectMany(Cheapest)
+                    .OrderBy(c => c.EffectiveCost)
                     .ToList();
 
                 bool addedAny = false;
@@ -947,7 +958,7 @@ public static class CraftOptimizer
 
                 if (!addedAny && configs.Count == 1)
                 {
-                    missing.Add(new MissingRequirement(slot.Role, 0, rem,
+                    missing.Add(new MissingRequirement(slot.Name, 0, rem,
                         items.All.Where(slot.Accepts).Select(d => d.Id).Take(12).ToList(),
                         cands.Any(c => c.BlockedByProtection),
                         cands.Any(c => c.BlockedByProtection)
@@ -999,7 +1010,7 @@ public static class CraftOptimizer
             slots, placedFixed, new Dictionary<string, int>(StringComparer.Ordinal),
             req, content, ownedMap, placedMap, market,
             req.AllowOptionalWondersOverride ?? (req.Mode == OptimizeMode.Quality && ModConfig.Current.AllowOptionalWondersInQuality),
-            blockedItems, missing, maxConfigs: 96);
+            blockedItems, missing, maxConfigs: 256);
         if (configs.Count == 0) return null;
 
         // If Batch kind (talisman.blank_*, talisman.ink), also evaluate higher equal-multiple portions when not Frugal
@@ -1093,7 +1104,7 @@ public static class CraftOptimizer
             {
                 if (missing.Count == 0)
                 {
-                    missing.Add(new MissingRequirement("quality", 0, 1, Array.Empty<string>(), false,
+                    missing.Add(new MissingRequirement(UiTextHelper.L("成色", "Quality"), 0, 1, Array.Empty<string>(), false,
                         UiTextHelper.L("当前材料无法满足成色目标", "Available materials cannot meet quality target")));
                 }
                 return null;
@@ -1104,7 +1115,7 @@ public static class CraftOptimizer
 
         if (missing.Count == 0)
         {
-            missing.Add(new MissingRequirement("tier", 0, 1, Array.Empty<string>(), false,
+            missing.Add(new MissingRequirement(UiTextHelper.L("品阶", "Tier"), 0, 1, Array.Empty<string>(), false,
                 UiTextHelper.L("当前材料无法满足品阶或配方要求", "Available materials cannot meet tier or recipe requirements")));
         }
         return null;
@@ -1662,44 +1673,37 @@ public static class CraftOptimizer
             int maxAdd = Math.Min(c.Available - floor, maxPieces - basePieces);
             if (maxAdd <= 0) continue;
 
-            var nextDp = new Dictionary<(int Pieces, int TierSum, int Main, int Bias), List<DpState>>(dp.Count * 2);
-            foreach (var kv in dp)
-            {
-                nextDp[kv.Key] = new List<DpState>(kv.Value);
-            }
-
             bool isNewSlot = floor == 0 && fixedPrefix?.ContainsKey(c.Def.Id) != true;
             bool isTargetBias = !string.IsNullOrEmpty(req.TargetStatBias) && c.BiasStat == req.TargetStatBias;
             int candBonus = ScoreBonusPerPiece(c, targetTier, forge);
             bool isBase = fixedPrefix != null && c.IsMain;
             int candTier = isBase ? 0 : c.Tier; // tier-free slots do not count toward the average
 
-            foreach (var kv in dp)
+            // Every addition lands on more pieces, so walking down from the fullest trays updates in place.
+            foreach (var kv in dp.OrderByDescending(x => x.Key.Pieces).ToArray())
             {
-                foreach (DpState st in kv.Value)
+                for (int add = 1; add <= maxAdd; add++)
                 {
-                    if (isNewSlot && st.DistinctCount >= maxDistinctSlots) continue;
-                    if (isBase && isNewSlot && singleBase && st.MainCount > 0) continue;
-
-                    for (int add = 1; add <= maxAdd; add++)
+                    int np = kv.Key.Pieces + add;
+                    if (np > maxPieces) break;
+                    var nk = (np, kv.Key.TierSum + candTier * add, Math.Min(dpMainCap, kv.Key.Main + (c.IsMain ? add : 0)), Math.Min(biasCap, kv.Key.Bias + (isTargetBias ? add : 0)));
+                    dp.TryGetValue(nk, out List<DpState>? frontier);
+                    foreach (DpState st in kv.Value)
                     {
-                        int np = kv.Key.Pieces + add;
-                        if (np > maxPieces) break;
-                        int nt = kv.Key.TierSum + candTier * add;
+                        if (isNewSlot && st.DistinctCount >= maxDistinctSlots) continue;
+                        if (isBase && isNewSlot && singleBase && st.MainCount > 0) continue;
+
                         int rawMain = st.MainCount + (c.IsMain ? add : 0);
-                        int nm = Math.Min(dpMainCap, rawMain);
                         int rawBias = st.BiasCount + (isTargetBias ? add : 0);
-                        int nb = Math.Min(biasCap, rawBias);
                         double nc = st.Cost + c.EffectiveCost * add;
                         int nBonus = st.ScoreBonus + candBonus * add;
                         int nDistinct = st.DistinctCount + (isNewSlot ? 1 : 0);
                         double nDepletion = st.DepletionPenalty + add / (double)Math.Max(1, c.Available);
-                        var nk = (np, nt, nm, nb);
 
-                        if (!nextDp.TryGetValue(nk, out List<DpState>? frontier))
+                        if (frontier == null)
                         {
                             frontier = new List<DpState>(2);
-                            nextDp[nk] = frontier;
+                            dp[nk] = frontier;
                         }
 
                         bool dominated = false;
@@ -1728,7 +1732,6 @@ public static class CraftOptimizer
                     }
                 }
             }
-            dp = nextDp;
         }
 
         bool strictNoUpgrade = req.TargetTier > 0;
@@ -1790,19 +1793,6 @@ public static class CraftOptimizer
                     var candidateList = st.Tray(baseCounts);
                     var evalList = fixedPrefix == null ? candidateList : MergeLists(fixedPrefix, candidateList);
 
-                    // Game legality: tier-dependent main minimum + wonder minimum (no-op for ungated/slotted forges).
-                    if (!ForgeRules.PassesGate(forge, req.Recipe.ForgeClass, evalList, req.Content.Items, gearLines)) continue;
-
-                    if (kind != null && kind.SlotList.Count > 0)
-                    {
-                        if (!ForgeRules.Fit(kind, evalList, req.Content.Items).Ok) continue;
-                        var (reqMin, reqMax) = PieceLimits(forge, req.Recipe.ForgeClass, evalList, req.Content.Items);
-                        int evalPieces = ForgeRules.Pieces(evalList);
-                        if (evalPieces < reqMin || evalPieces > reqMax) continue;
-                        if (req.Frugal && evalPieces > Math.Max(reqMin, evalPieces - p + minPieces) + req.FrugalExtra) continue;
-                        if (PlaceableOrder(kind, evalList, req.MaxDistinctSlots, req.Content.Items) == null) continue;
-                    }
-
                     int actualTier = ActualResolvedTier(evalList, req, forge, effectiveCraftCap, out ItemDefinition? picked);
                     if (actualTier <= 0 || actualTier > toolLimit) continue;
                     if (fixedPrefix != null && !(kind?.FixedTier ?? false))
@@ -1818,24 +1808,40 @@ public static class CraftOptimizer
                     double obj = ScoreObjective(req, forge, kind, evalList, picked, actualTier, craftTier, effectiveCraftCap, aptitude, affinity, aid, insightPromo, ownedMap, market);
                     // Secondary tie-breaker on lower depletion penalty (tiny weight so it never overrides real cost/quality)
                     double objWithSurplus = obj - st.DepletionPenalty * 1e-4;
+                    double spare = FrugalPenalty(req, evalList);
 
                     if (qualPass)
                     {
                         double qObj = (minScoreReq > int.MinValue && bears && req.Mode is OptimizeMode.Economy or OptimizeMode.Balanced)
                             ? -st.Cost * 1000.0 + objWithSurplus * 0.001
                             : objWithSurplus;
-                        if (qObj > bestQualObj)
+                        qObj -= spare;
+                        if (qObj > bestQualObj && Legal(evalList, p))
                         {
                             bestQualObj = qObj;
                             bestQualifying = candidateList;
                         }
                     }
-                    else if (objWithSurplus > bestFallbackObj)
+                    else if (objWithSurplus - spare > bestFallbackObj && Legal(evalList, p))
                     {
-                        bestFallbackObj = objWithSurplus;
+                        bestFallbackObj = objWithSurplus - spare;
                         bestFallback = candidateList;
                     }
                 }
+            }
+
+            // Dearer than scoring, so only trays that would win are checked.
+            bool Legal(IReadOnlyList<(string ItemId, int Quantity)> tray, int filling)
+            {
+                // Tier-dependent main minimum + wonder minimum (no-op for ungated/slotted forges).
+                if (!ForgeRules.PassesGate(forge, req.Recipe.ForgeClass, tray, req.Content.Items, gearLines)) return false;
+                if (kind == null || kind.SlotList.Count == 0) return true;
+                if (!ForgeRules.Fit(kind, tray, req.Content.Items).Ok) return false;
+                var (reqMin, reqMax) = PieceLimits(forge, req.Recipe.ForgeClass, tray, req.Content.Items);
+                int pieces = ForgeRules.Pieces(tray);
+                if (pieces < reqMin || pieces > reqMax) return false;
+                if (req.Frugal && pieces > Math.Max(reqMin, pieces - filling + minPieces) + req.FrugalExtra) return false;
+                return PlaceableOrder(kind, tray, req.MaxDistinctSlots, req.Content.Items) != null;
             }
         }
     }
@@ -1904,9 +1910,13 @@ public static class CraftOptimizer
             return scoreB.CompareTo(scoreA);
         });
 
-        DpState cheapest = frontier.OrderBy(s => s.Cost).ThenBy(s => s.DepletionPenalty).First();
-        DpState fewestSlots = frontier.OrderBy(s => s.DistinctCount).ThenBy(s => s.Cost).First();
-        DpState highestBonus = frontier.OrderByDescending(s => s.ScoreBonus).ThenBy(s => s.Cost).First();
+        DpState cheapest = frontier[0], fewestSlots = frontier[0], highestBonus = frontier[0];
+        foreach (DpState s in frontier)
+        {
+            if (s.Cost < cheapest.Cost || (s.Cost == cheapest.Cost && s.DepletionPenalty < cheapest.DepletionPenalty)) cheapest = s;
+            if (s.DistinctCount < fewestSlots.DistinctCount || (s.DistinctCount == fewestSlots.DistinctCount && s.Cost < fewestSlots.Cost)) fewestSlots = s;
+            if (s.ScoreBonus > highestBonus.ScoreBonus || (s.ScoreBonus == highestBonus.ScoreBonus && s.Cost < highestBonus.Cost)) highestBonus = s;
+        }
 
         if (frontier.Count > MaxParetoPerKey)
         {
@@ -1972,6 +1982,10 @@ public static class CraftOptimizer
             Math.Max(plan.ResolvedTier, 1), aptitude, plan.Score?.Affinity ?? 0, plan.Score?.Aid ?? 0, plan.HasCraftInsightPromotion,
             owned, req.MarketContext ?? new MarketValuationContext(req.World, content));
     }
+
+    // Save Mats: fewer pieces beat any other merit, also between trays whose own minimums differ.
+    private static double FrugalPenalty(OptimizationRequest req, IReadOnlyList<(string ItemId, int Quantity)> tray) =>
+        req.Frugal ? ForgeRules.Pieces(tray) * 1e9 : 0.0;
 
     private static double ScoreObjective(
         OptimizationRequest req,

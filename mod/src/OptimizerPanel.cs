@@ -38,7 +38,6 @@ internal static class OptimizerPanel
         _shell = ModalShell.Build(
             host,
             "CraftingOptimizerLayer",
-            144,
             UiTextHelper.L($"炼制筹算 — 设置与珍材保护 ({CraftingOptimizerMod.MainHotkeyLabel})", $"Crafting Optimizer — Settings & Preservation ({CraftingOptimizerMod.MainHotkeyLabel})"),
             anchorLeft: 0.14f,
             anchorRight: 0.86f,
@@ -175,22 +174,25 @@ internal static class OptimizerPanel
                 .Where(s => s.Quantity > 0 && content.Items.Find(s.ItemId) is ItemDefinition d
                     && (content.CraftModel.ForgeModels.Any(f => ForgeRules.IsMaterial(d, f)) || ItemTaxonomy.IsWonderMaterial(d)))
                 .GroupBy(s => s.ItemId, StringComparer.Ordinal)
-                .Select(g => (Def: content.Items.Find(g.Key)!, Qty: g.Sum(x => x.Quantity)))
-                .OrderByDescending(x => x.Def.Rarity == "wonder")
+                .Select(g => (Def: content.Items.Find(g.Key)!, Qty: g.Sum(x => x.Quantity), Known: GameCompat.Knows(world, content, g.Key)))
+                .OrderByDescending(x => x.Known)
+                .ThenByDescending(x => x.Def.Rarity == "wonder")
                 .ThenByDescending(x => x.Def.Rarity == "rare")
                 .ThenByDescending(x => x.Def.Tier)
                 .ThenBy(x => x.Def.Id, StringComparer.Ordinal)
                 .Take(40)
                 .ToList();
 
-            foreach (var (def, qty) in mats)
+            foreach (var (def, qty, known) in mats)
             {
                 var r = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
                 r.AddThemeConstantOverride("separation", 6);
                 body.AddChild(r);
 
                 r.AddChild(ModalShell.MakeWrapLabel(
-                    $"{UiTextHelper.TierName(def.Tier)} {UiTextHelper.T(def.DisplayName)} ×{qty}",
+                    known
+                        ? $"{UiTextHelper.TierName(def.Tier)} {UiTextHelper.T(def.DisplayName)} ×{qty}"
+                        : $"{UiTextHelper.OwnedItemName(world, content, def)} ×{qty}",
                     UiType.Tier.Caption));
 
                 int itemRes = cfg.GetReserveFor(def.Id);

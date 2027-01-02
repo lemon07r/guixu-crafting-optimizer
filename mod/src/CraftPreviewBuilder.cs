@@ -96,7 +96,7 @@ public static class CraftPreviewBuilder
             if (!fit.Ok)
             {
                 canCraft = false;
-                missing.Add(new MissingRequirement(req.Recipe.ForgeClass, 0, 1, Array.Empty<string>(), false, fit.Problem));
+                missing.Add(new MissingRequirement(req.Recipe.DisplayName, 0, 1, Array.Empty<string>(), false, UiTextHelper.T(fit.Problem)));
             }
             else
             {
@@ -156,14 +156,14 @@ public static class CraftPreviewBuilder
         ItemDefinition? picked = market.ProductOf(forge, req.Recipe.ForgeClass, cappedTier, req.PreferredOutputId, reader);
         if (picked == null && market.ProductOf(forge, req.Recipe.ForgeClass, cappedTier, req.PreferredOutputId, null) is ItemDefinition unread)
         {
-            missing.Add(new MissingRequirement(req.Recipe.ForgeClass, unread.Tier, 1, Array.Empty<string>(), false,
+            missing.Add(new MissingRequirement(req.Recipe.DisplayName, unread.Tier, 1, Array.Empty<string>(), false,
                 UiTextHelper.L("尚未习得此配方必需的图纸/方子", "The required recipe book is not learned yet")));
             return Refused();
         }
         int toolLimit = req.ToolTierLimit;
         if ((picked?.Tier ?? cappedTier) > toolLimit)
         {
-            missing.Add(new MissingRequirement(req.Recipe.ForgeClass, picked?.Tier ?? cappedTier, 1, Array.Empty<string>(), false,
+            missing.Add(new MissingRequirement(req.Recipe.DisplayName, picked?.Tier ?? cappedTier, 1, Array.Empty<string>(), false,
                 req.Commission != null ? CraftOptimizer.CommissionLimitNote(toolLimit)
                     : UiTextHelper.L($"工具最多做到 {toolLimit} 品", $"This tool reaches Tier {toolLimit} at most")));
             return Refused();
@@ -254,6 +254,11 @@ public static class CraftPreviewBuilder
                 Missing: missing,
                 BlockedProtectedItems: Array.Empty<string>());
     }
+
+    /// <summary>The plain value, then what net profit counts: dearer for scarce or widely used materials and for failures.</summary>
+    public static string CostText(RichCraftPreview rich, int fee) => UiTextHelper.L(
+        $"{rich.TotalBaseCost} 灵石 | 每件成品 {rich.CostPerSuccessUnit:0.#}，计入稀缺、他用、废品{(fee > 0 ? "与委托费" : "")}（净赚按此算）",
+        $"{rich.TotalBaseCost} stones | {rich.CostPerSuccessUnit:0.#} per good unit after scarcity, other uses{(fee > 0 ? ", failures and the commission fee" : " and failures")} (Net uses this)");
 
     public static RichCraftPreview BuildRichPreview(OptimizationPlan plan, OptimizationRequest req)
     {

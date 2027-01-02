@@ -13,5 +13,14 @@ dotnet build bench/CraftingOptimizerBench.csproj -c Release -v q "${props[@]}"
 run() { "$GAME_DIR/dotnet/dotnet" --roll-forward Major bench/bin/Release/net8.0/CraftingOptimizerBench.dll "$@"; }
 run
 run --verify-loader "$PWD/mod"
+run --check-refs "$GAME_BIN" "$PWD/mod" "$@"
+# Players on an older branch get the same DLLs. Older branches are best effort, so gaps there only warn.
+# The Linux data folder usually holds an older build; set GUIXU_COMPAT_BIN to use another.
+COMPAT_BIN="${GUIXU_COMPAT_BIN:-$GAME_DIR/data_Xgame_linuxbsd_x86_64}"
+if [ -f "$COMPAT_BIN/Xgame.dll" ] && ! cmp -s "$GAME_BIN/Xgame.dll" "$COMPAT_BIN/Xgame.dll"; then
+  run --check-refs "$COMPAT_BIN" "$PWD/mod" "$@" || echo "WARNING: some features will not work on the older build in $COMPAT_BIN." >&2
+else
+  echo "WARNING: no older game build in $COMPAT_BIN, so older versions were not checked." >&2
+fi
 [ $# -eq 0 ] || run --verify-loader "$PWD/mod" "$@"
 echo "OK: $(grep -oE '"Xgame/[^"]+"' "$GAME_BIN/Xgame.deps.json" | head -1)"

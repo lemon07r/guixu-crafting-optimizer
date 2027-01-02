@@ -66,8 +66,8 @@ internal static class OldGameNotice
             {
                 Name = NodeName,
                 Text = english
-                    ? $"Your game ({_game}) is older than these mods are made for:\n{line}\nIf something breaks, update the game or switch to the newest branch: Steam Library → right-click the game → Properties → Betas → bugbeta"
-                    : $"当前游戏版本 {_game} 较旧，以下模组按更新的版本制作：\n{line}\n如遇异常，请更新游戏或切换到最新分支：Steam 库 → 右键游戏 → 属性 → 测试版 → bugbeta",
+                    ? $"Your game ({_game}) is older than these mods are made for:\n{line}\nIf something breaks: 1) copy your entire save folder, including hidden files, somewhere safe; 2) Steam Library → right-click the game → Properties → Betas → bugbeta. Once a save is written by 2.3.0 or later, older versions can't open it."
+                    : $"当前游戏版本 {_game} 较旧，以下模组按更新的版本制作：\n{line}\n如遇异常：① 先把整个存档文件夹（含隐藏文件）复制到别处备份；② Steam 库 → 右键游戏 → 属性 → 测试版 → bugbeta。存档一旦由 2.3.0 或更新版本保存，旧版本就无法再打开。",
                 MouseFilter = Control.MouseFilterEnum.Ignore,
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 AnchorLeft = 0.32f,

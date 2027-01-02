@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.3.0 (game 2.3.0, `bugbeta` branch)
+
+- **`F9` no longer starts a quick load**: the game uses `F9` for quick load too, so sourcing an item also loaded your last quick save. Now the mod keeps the key press when it opens or closes the finder. With no item under the mouse and the finder closed, `F9` quick-loads as usual, even if the planner or settings are open. This also holds if you change either key.
+- **Multi-batch plans you can really craft**: every batch now draws from the same stock, so nothing is counted twice. Batches may use up to four different trays. If materials run short, the plan says how many batches it covers, and its amounts and cost are for those. When trays differ, each one shows its own odds and guaranteed stats.
+- **Apply no longer loses your tray**: a plan is checked by the game's own rules first. If it can't be placed, you see why and the old tray stays. While crafting is in progress, including during a help request, Apply and full-tray refill leave the tray alone. If a refill fails halfway, you get the old tray back. With the game's extra-Wonder option on, the game fills by its own rules, so the tray is no longer cleared first.
+- **Protected and reserved materials**: a plan that needs them can no longer be applied, even if you changed the setting after opening the planner. Applying replaces the whole tray, including what you placed by hand, and the button now says so. Changing a setting while the planner is open plans again. If you own less than your reserve, the amount to buy now includes what is missing from it.
+- **Appraisal (new in 2.3.0)**: Obtainable plans no longer count gathered materials you haven't appraised, and the `F6` material list hides their names as the game does. `F9`, the finder and the planner no longer reveal an unappraised item's name either, unless a shop you know sells it. Shop goods still count, because buying them identifies them.
+- **Treasure Barge**: the material finder lists its goods, prices, when they change, and how many wanted items it still takes.
+- **Books**: the finder now tells books that restock every year from books that may not return, also after they sell out.
+- **Sect gathering**: fields of one sect share your contribution, so a plan stops at the batches it can pay for. If it can't pay for even one, the plan says so.
+- **Costs and shopping list**: prices rise as you buy more, just as in the shop. Plans count only what can be gathered now, and owned items are no longer subtracted twice.
+- **Save Mats** always picks the fewest pieces. It could use 12 where 6 were enough when mixing tiers. Between equally small trays it now picks the best one, which it sometimes missed for talisman blanks.
+- **Faster**: in tests, plans took about 40-50% less time for 1 or 10 batches and about 80% less for 99. The planner now works in short steps and shows "Calculating" instead of freezing the game. It can still stutter briefly, in tests for about a quarter of a second at worst. A large plan can still take two or three seconds. Picking another finished plan is instant.
+- **Windows**: the finder now opens in front of the planner, and Escape closes the front window first.
+- **English text**: item, facility and trait names that stayed in Chinese are translated, the planner says what each row chooses, and the cost per unit explains why it can be higher than the input.
+- The older game notice now warns that saves made by 2.3.0 can't be opened by older versions.
+- **Checked against brute force**: 72,000 random small cases had no illegal trays and no missed recipes. Two results were below the best, one by 20% and one by 0.01%.
+- Tooling: the solver oracle now works out results and fees itself, fails on wasteful Save Mats plans, `--profile` measures speed, and `verify.sh` checks the game members the mod uses. Gaps on an older build only warn.
+
 ## v2.2.1 (game 2.2.4, `bugbeta` branch)
 
 - **Older game versions**: fixes calls that older versions do not have, which broke the `F6` panel, the optimizer buttons and the pill preview there. Checked against 1.1.2 game code; only the latest `bugbeta` branch is supported.

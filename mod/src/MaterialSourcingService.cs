@@ -19,6 +19,7 @@ public enum RestockKind
     Monthly,
     AnnualSeldom,
     AnnualBook,
+    RotatingBook,
     Halted,
     DepletedFunds
 }
@@ -100,7 +101,8 @@ public sealed record ItemSourcingReport(
     int TotalGatherStock = 0,
     int HiddenShopCount = 0,
     int HiddenGatherCount = 0,
-    string Recommendation = "");
+    string Recommendation = "",
+    bool Named = true);
 
 public sealed record ShoppingLine(
     string ItemId,
@@ -146,7 +148,14 @@ public sealed record ItemAcquisitionSnapshot(
     bool HasOpenGather,
     bool HasKnownVendor,
     bool HasAnyKnownSource,
-    IReadOnlyList<ShopOffer> KnownPools);
+    IReadOnlyList<ShopOffer> KnownPools,
+    int OpenGatherStock = 0)
+{
+    /// <summary>Fields that charge contribution per day. OpenGatherStock already holds what this item alone could take there.</summary>
+    public IReadOnlyList<SectField> SectFields { get; init; } = Array.Empty<SectField>();
+}
+
+public sealed record SectField(string OrganizationId, int AffordableDays, double DailyRate, int Stock);
 
 public static class ShoppingBasket
 {
@@ -181,17 +190,14 @@ public static class ShoppingBasket
         Entries[itemId] = (cur.Qty + qty, cur.Sources);
     }
 
-    public static void AddMissing(IReadOnlyList<MissingRequirement> missing, string sourceLabel = "", WorldSnapshot? world = null, IContentCatalog? content = null)
+    /// <summary>
+    /// For a shortage that already excludes owned stock: the list holds the full need, because BuildSummary subtracts owned stock.
+    /// ownedUsable is owned minus reserve, so it is negative while the reserve is not full.
+    /// </summary>
+    public static void AddShort(string itemId, int shortQty, int ownedUsable, string sourceLabel, WorldSnapshot world)
     {
         EnsureWorld(world);
-        foreach (MissingRequirement m in missing)
-        {
-            if (m.ShortQty <= 0 || m.AcceptedItemIds.Count == 0) continue;
-            string itemId = (world != null && content != null)
-                ? MaterialSourcingService.PickBestAcceptedItemForBasket(world, content, m.AcceptedItemIds)
-                : m.AcceptedItemIds[0];
-            Add(itemId, m.ShortQty, sourceLabel, world);
-        }
+        Add(itemId, Entries.ContainsKey(itemId) ? shortQty : Math.Max(1, shortQty + ownedUsable), sourceLabel, world);
     }
 
     public static void Remove(string itemId) => Entries.Remove(itemId);
@@ -238,19 +244,13 @@ public static class MaterialSourcingService
         ItemDefinition Item,
         double ReputeFactor);
 
-    public static string PickBestAcceptedItemForBasket(WorldSnapshot world, IContentCatalog content, IReadOnlyList<string> accepted)
-    {
-        if (accepted.Count <= 1) return accepted.Count == 1 ? accepted[0] : string.Empty;
-        WorldCharacter pool = new CraftingService(content).MaterialPoolAt(world, world.PlayerPersonId, world.PlayerCharacter.LocationId);
-        return PickBestAcceptedItem(world, content, pool, accepted, ModConfig.Current.SourcingSortMode);
-    }
-
     public static SourcingSummary BuildSingleItemSummary(
         WorldSnapshot world,
         IContentCatalog content,
         string itemId,
         int neededQty = 0,
-        string? sortMode = null)
+        string? sortMode = null,
+        bool disclosed = false)
     {
         if (string.IsNullOrEmpty(itemId) || content.Items.Find(itemId) == null)
         {
@@ -265,7 +265,7 @@ public static class MaterialSourcingService
             ? new[] { new MissingRequirement(itemId, 0, neededQty, new[] { itemId }, false) }
             : Array.Empty<MissingRequirement>();
         var extra = neededQty <= 0 ? new[] { itemId } : null;
-        return BuildSummary(world, content, reqs, extra, sortMode);
+        return BuildSummary(world, content, reqs, extra, sortMode, disclosed: disclosed ? new[] { itemId } : null);
     }
 
     public static SourcingSummary BuildSummary(
@@ -274,8 +274,11 @@ public static class MaterialSourcingService
         IReadOnlyList<MissingRequirement> missing,
         IReadOnlyList<string>? extraItemIds = null,
         string? sortMode = null,
-        bool subtractOwnedForBasket = false)
+        bool subtractOwnedForBasket = false,
+        bool fillReserve = false,
+        IReadOnlyCollection<string>? disclosed = null)
     {
+        string Name(string id) => UiTextHelper.MaterialName(world, content, id, disclosed?.Contains(id) ?? false);
         string activeSort = ModConfig.NormalizeSortMode(sortMode ?? ModConfig.Current.SourcingSortMode);
         WorldCharacter player = world.PlayerCharacter;
         string playerLoc = player.LocationId;
@@ -295,12 +298,6 @@ public static class MaterialSourcingService
             if (m.AcceptedItemIds.Count == 0) continue;
             string primary = PickBestAcceptedItem(world, content, pool, m.AcceptedItemIds, activeSort);
             int needQty = m.ShortQty;
-            if (subtractOwnedForBasket)
-            {
-                int ownedPool = ItemOperations.CountOf(pool, primary);
-                int usable = Math.Max(0, ownedPool - ModConfig.Current.GetReserveFor(primary));
-                needQty = Math.Max(0, m.ShortQty - usable);
-            }
 
             if (!mergedNeeds.ContainsKey(primary))
             {
@@ -319,6 +316,15 @@ public static class MaterialSourcingService
                         mergedAlts[primary].Add(alt);
                     }
                 }
+            }
+        }
+
+        if (subtractOwnedForBasket || fillReserve)
+        {
+            foreach (string id in mergedOrder.Where(id => mergedNeeds[id] > 0))
+            {
+                int usable = ItemOperations.CountOf(pool, id) - ModConfig.Current.GetReserveFor(id);
+                mergedNeeds[id] = Math.Max(0, mergedNeeds[id] - (subtractOwnedForBasket ? usable : Math.Min(0, usable)));
             }
         }
 
@@ -414,7 +420,7 @@ public static class MaterialSourcingService
                     bought += buy;
                     rem -= buy;
 
-                    shopping.Add(($"{s.LocationName}·{s.SlotName}", s.CountyName, UiTextHelper.T(def.DisplayName), buy, cost, s.BestTotalDays));
+                    shopping.Add(($"{s.LocationName}·{s.SlotName}", s.CountyName, Name(itemId), buy, cost, s.BestTotalDays));
                     totalStones += cost;
 
                     if (!countyGroupsAcc.TryGetValue(s.CountyId, out var grp))
@@ -429,7 +435,7 @@ public static class MaterialSourcingService
                         note = string.IsNullOrEmpty(note) ? sharedTag : $"{note}/{sharedTag}";
                     }
                     grp.Lines.Add((s.LocationId, s.LocationName, s.SlotName, UiTextHelper.L("坊市", "Shop"),
-                        new ShoppingLine(itemId, UiTextHelper.T(def.DisplayName), buy, avgUnit, cost, note)));
+                        new ShoppingLine(itemId, Name(itemId), buy, avgUnit, cost, note)));
                 }
             }
 
@@ -461,7 +467,7 @@ public static class MaterialSourcingService
                         bought += buy;
                         rem -= buy;
 
-                        shopping.Add(($"{s.LocationName}·{s.SlotName}", s.CountyName, UiTextHelper.T(altDef.DisplayName), buy, cost, s.BestTotalDays));
+                        shopping.Add(($"{s.LocationName}·{s.SlotName}", s.CountyName, Name(altId), buy, cost, s.BestTotalDays));
                         totalStones += cost;
 
                         if (!countyGroupsAcc.TryGetValue(s.CountyId, out var grp))
@@ -469,9 +475,9 @@ public static class MaterialSourcingService
                             grp = (s.CountyName, s.BestTotalDays, s.TeleportAvailable, s.TeleportCostStones, new List<(string, string, string, string, ShoppingLine)>());
                             countyGroupsAcc[s.CountyId] = grp;
                         }
-                        string note = UiTextHelper.L($"替代 {UiTextHelper.T(def.DisplayName)}", $"Alt for {UiTextHelper.T(def.DisplayName)}");
+                        string note = UiTextHelper.L($"替代 {Name(itemId)}", $"Alt for {Name(itemId)}");
                         grp.Lines.Add((s.LocationId, s.LocationName, s.SlotName, UiTextHelper.L("坊市", "Shop"),
-                            new ShoppingLine(altId, UiTextHelper.T(altDef.DisplayName), buy, avgUnit, cost, note)));
+                            new ShoppingLine(altId, Name(altId), buy, avgUnit, cost, note)));
                     }
                 }
             }
@@ -489,7 +495,7 @@ public static class MaterialSourcingService
 
             reports.Add(new ItemSourcingReport(
                 itemId,
-                UiTextHelper.T(def.DisplayName),
+                Name(itemId),
                 def.Tier,
                 owned,
                 reserved,
@@ -507,7 +513,8 @@ public static class MaterialSourcingService
                 TotalGatherStock: totalGatherStock,
                 HiddenShopCount: disc.HiddenShops,
                 HiddenGatherCount: disc.HiddenGathers,
-                Recommendation: rec));
+                Recommendation: rec,
+                Named: (disclosed?.Contains(itemId) ?? false) || UiTextHelper.IsNamed(world, content, itemId)));
         }
 
         var grouped = new List<CountyShoppingGroup>();
@@ -531,7 +538,8 @@ public static class MaterialSourcingService
         return new SourcingSummary(reports, shopping, grouped, totalStones, totalTpStones, activeSort, totalShortfall, overallRec);
     }
 
-    private static (WorldSnapshot? World, bool Reveal, Dictionary<string, ItemAcquisitionSnapshot> Index) _acqIndexCache;
+    // One entry per reveal setting: a planner that reveals sources still asks for both.
+    private static readonly (WorldSnapshot? World, Dictionary<string, ItemAcquisitionSnapshot> Index)[] _acqIndexCache = new (WorldSnapshot?, Dictionary<string, ItemAcquisitionSnapshot>)[2];
     private static readonly object _acqIndexLock = new();
 
     public static ItemAcquisitionSnapshot InspectAcquisition(
@@ -548,14 +556,15 @@ public static class MaterialSourcingService
         Dictionary<string, ItemAcquisitionSnapshot> index;
         lock (_acqIndexLock)
         {
-            if (ReferenceEquals(_acqIndexCache.World, world) && _acqIndexCache.Reveal == includeUndiscovered)
+            ref var cached = ref _acqIndexCache[includeUndiscovered ? 1 : 0];
+            if (ReferenceEquals(cached.World, world))
             {
-                index = _acqIndexCache.Index;
+                index = cached.Index;
             }
             else
             {
                 index = BuildWorldAcquisitionIndex(world, content, includeUndiscovered);
-                _acqIndexCache = (world, includeUndiscovered, index);
+                cached = (world, index);
             }
         }
 
@@ -579,7 +588,8 @@ public static class MaterialSourcingService
 
         var shopsByItemPool = new Dictionary<string, Dictionary<string, ShopOffer>>(StringComparer.Ordinal);
         var oosByItem = new Dictionary<string, bool>(StringComparer.Ordinal);
-        var gatherByItem = new Dictionary<string, (int Stock, double BestRate, bool HasOpen)>(StringComparer.Ordinal);
+        var gatherByItem = new Dictionary<string, (int Stock, double BestRate, bool HasOpen, int OpenStock)>(StringComparer.Ordinal);
+        var sectByItem = new Dictionary<string, List<SectField>>(StringComparer.Ordinal);
 
         foreach (LocationInteriorDefinition interior in content.LocationInteriors)
         {
@@ -672,11 +682,18 @@ public static class MaterialSourcingService
                         int stock = GatherRules.Available(slot, world.GatherStocks, band);
                         bool isOpen = access.Kind is GatherAccessKind.Open or GatherAccessKind.Worker
                             || (access.Kind == GatherAccessKind.Member && access.ContributionCost == 0);
+                        if (!isOpen && access.Kind == GatherAccessKind.Member && stock > 0
+                            && world.Organizations?.FirstOrDefault(o => o.Id == access.OwnerOrganizationId) is { } sect)
+                        {
+                            if (!sectByItem.TryGetValue(yId, out var fields)) sectByItem[yId] = fields = new List<SectField>();
+                            fields.Add(new SectField(sect.Id, ContributionExchangeService.BalanceOf(sect, player.PersonId) / access.ContributionCost, rate, stock));
+                        }
                         var prev = gatherByItem.GetValueOrDefault(yId);
                         gatherByItem[yId] = (
                             prev.Stock + stock,
                             Math.Max(prev.BestRate, rate),
-                            prev.HasOpen || (isOpen && (stock > 0 || rate > 0)));
+                            prev.HasOpen || (isOpen && (stock > 0 || rate > 0)),
+                            prev.OpenStock + (isOpen ? stock : 0));
                     }
                 }
             }
@@ -697,11 +714,36 @@ public static class MaterialSourcingService
             var gInfo = gatherByItem.GetValueOrDefault(id);
             bool hasKnownVendor = pools.Count > 0 || oosByItem.ContainsKey(id);
             bool hasAny = totalShopStock > 0 || gInfo.Stock > 0 || gInfo.BestRate > 0;
+            IReadOnlyList<SectField> sectFields = sectByItem.TryGetValue(id, out var paid) ? paid : Array.Empty<SectField>();
             result[id] = new ItemAcquisitionSnapshot(
-                id, totalShopStock, bestBuy, gInfo.Stock, gInfo.BestRate, gInfo.HasOpen, hasKnownVendor, hasAny, pools);
+                id, totalShopStock, bestBuy, gInfo.Stock, gInfo.BestRate, gInfo.HasOpen, hasKnownVendor, hasAny, pools,
+                gInfo.OpenStock + GatherFromSects(sectFields, int.MaxValue, new Dictionary<string, int>(StringComparer.Ordinal))) { SectFields = sectFields };
         }
 
         return result;
+    }
+
+    // Each day of gathering costs contribution, and all fields of one organization draw on the same balance.
+    private static int GatherFromSects(IReadOnlyList<SectField> fields, int wanted, Dictionary<string, int> daysLeft)
+    {
+        int got = 0;
+        foreach (SectField field in fields.OrderByDescending(f => f.DailyRate))
+        {
+            int days = daysLeft.GetValueOrDefault(field.OrganizationId, field.AffordableDays);
+            int take = Math.Min(Math.Min(wanted - got, field.Stock), (int)Math.Min(int.MaxValue, Math.Floor(days * field.DailyRate + 1e-9)));
+            if (take <= 0) continue;
+            daysLeft[field.OrganizationId] = days - (int)Math.Ceiling(take / field.DailyRate - 1e-9);
+            got += take;
+        }
+        return got;
+    }
+
+    /// <summary>Whether qty pieces can be had after shops and free fields, charging sect days to a budget that several items share.</summary>
+    internal static bool TakeSectStock(ItemAcquisitionSnapshot source, int qty, Dictionary<string, int> daysLeft)
+    {
+        int free = source.OpenGatherStock - GatherFromSects(source.SectFields, int.MaxValue, new Dictionary<string, int>(StringComparer.Ordinal));
+        int wanted = qty - source.TotalShopStock - free;
+        return wanted <= 0 || GatherFromSects(source.SectFields, wanted, daysLeft) >= wanted;
     }
 
     private static bool IsSlotKnownForItem(
@@ -722,30 +764,35 @@ public static class MaterialSourcingService
         return set.Contains(slotId);
     }
 
-    public static int EstimateAcquisitionCost(WorldSnapshot world, IContentCatalog content, string itemId, int qty = 1)
+    /// <summary>Stones for qty pieces: shops at their rising unit prices, then free gathering, then catalog price for the rest.</summary>
+    public static int EstimateAcquisitionCost(WorldSnapshot world, IContentCatalog content, string itemId, int qty = 1, bool includeUndiscovered = false)
     {
         ItemDefinition? def = content.Items.Find(itemId);
         if (def == null || qty <= 0) return 0;
 
-        ItemAcquisitionSnapshot snap = InspectAcquisition(world, content, itemId, includeUndiscovered: false);
-        if (snap.KnownPools.Count > 0)
+        ItemAcquisitionSnapshot snap = InspectAcquisition(world, content, itemId, includeUndiscovered);
+        int rem = qty;
+        int total = 0;
+        foreach (ShopOffer p in snap.KnownPools)
         {
-            int rem = qty;
-            int total = 0;
-            foreach (ShopOffer p in snap.KnownPools)
-            {
-                if (rem <= 0) break;
-                int take = Math.Min(rem, p.Stock);
-                total += take * p.UnitPrice;
-                rem -= take;
-            }
-            if (rem > 0)
-            {
-                total += rem * Math.Max(snap.BestUnitBuyPrice, MarketRules.BuyPrice(def, content.EconomyModel));
-            }
-            return total;
+            if (rem <= 0) break;
+            int take = Math.Min(rem, p.Stock);
+            total += MarginalTotalAt(world, content, def, p, take);
+            rem -= take;
         }
-        return MarketRules.BuyPrice(def, content.EconomyModel) * qty;
+        if (GameCompat.Knows(world, content, itemId)) rem -= Math.Min(rem, snap.OpenGatherStock);
+        return total + rem * MarketRules.BuyPrice(def, content.EconomyModel);
+    }
+
+    private static int MarginalTotalAt(WorldSnapshot world, IContentCatalog content, ItemDefinition def, ShopOffer offer, int qty)
+    {
+        LocationSlotDefinition? raw = content.LocationInteriors.FirstOrDefault(i => i.LocationId == offer.LocationId)?.Slots.FirstOrDefault(s => s.Id == offer.SlotId);
+        if (raw == null) return qty * offer.UnitPrice;
+        LocationSlotDefinition slot = LocationRuntime.EffectiveSlot(raw, world);
+        return MarketRules.ShelfEntry(world.ShopStocks, slot, def.Id) is { } entry
+            ? MarketRules.BuyUnitsAt(world.ShopStocks, slot, def, content.EconomyModel, entry, qty, world.PlayerCharacter,
+                MarketRules.LocalBuyFactor(world, content, offer.LocationId, world.PlayerPersonId)).Sum()
+            : qty * offer.UnitPrice;
     }
 
     public static string ExportChecklist(SourcingSummary summary)
@@ -849,7 +896,7 @@ public static class MaterialSourcingService
                 // Shop check
                 if (slot.ActionList.Contains("trade.buy") && SectCounters.ClosedTo(content, world.Organizations, player, slot, interior.LocationId) == null)
                 {
-                    ShopItemDefinition? entry = MarketRules.ShelfEntry(world.ShopStocks, slot, itemId);
+                    ShopItemDefinition? entry = MarketRules.ShelfEntry(world.ShopStocks, slot, itemId) ?? SoldOutBook(world, content, slot, def);
                     if (entry != null)
                     {
                         if (!visible)
@@ -1058,6 +1105,13 @@ public static class MaterialSourcingService
         return (shopList, oosList, gathers, hiddenShops, hiddenGathers, known);
     }
 
+    // A large town's counter drops a sold-out book from its shelf, although January may bring it back (ItemWhereaboutsQuery.ShopsFor).
+    private static ShopItemDefinition? SoldOutBook(WorldSnapshot world, IContentCatalog content, LocationSlotDefinition slot, ItemDefinition item) =>
+        GameCompat.HidesWhenSoldOut(slot, item) && slot.IsVisible && slot.Pool!.OwnerOf(slot.Id, item.Id) == slot.Id
+            && MarketRules.BookArrivalOf(item, content, world.RecipesRequired) != MarketRules.BookArrival.None
+            ? new ShopItemDefinition(item.Id, 1, 0)
+            : null;
+
     private static bool IsBetterPoolCounter(ShopOffer a, ShopOffer b)
     {
         if (a.IsSameLocation != b.IsSameLocation) return a.IsSameLocation;
@@ -1081,9 +1135,14 @@ public static class MaterialSourcingService
         {
             return RestockKind.AnnualSeldom;
         }
-        if ((slot.Pool?.HasCity ?? false) && string.Equals(item.Category, "book", StringComparison.Ordinal))
+        if (GameCompat.HidesWhenSoldOut(slot, item))
         {
-            return RestockKind.AnnualBook;
+            return MarketRules.BookArrivalOf(item, content, world.RecipesRequired) switch
+            {
+                MarketRules.BookArrival.Kept => RestockKind.AnnualBook,
+                MarketRules.BookArrival.Rotating => RestockKind.RotatingBook,
+                _ => RestockKind.None
+            };
         }
         if (entry.RestockPerMonth <= 0)
         {
@@ -1306,6 +1365,7 @@ public static class MaterialSourcingService
                 RestockKind.Monthly => UiTextHelper.L($"{firstOos.LocationName} 月初补+{firstOos.EffectiveRestockUnits}", $"{firstOos.LocationName} +{firstOos.EffectiveRestockUnits}/mo"),
                 RestockKind.AnnualSeldom => UiTextHelper.L($"{firstOos.LocationName} 岁首稀货概率补货", $"{firstOos.LocationName} annual rare arrival"),
                 RestockKind.AnnualBook => UiTextHelper.L($"{firstOos.LocationName} 岁首补书", $"{firstOos.LocationName} annual book restock"),
+                RestockKind.RotatingBook => UiTextHelper.L($"{firstOos.LocationName} 正月换书，未必再有", $"{firstOos.LocationName} changes books in Month 1; this one may not return"),
                 RestockKind.Halted => UiTextHelper.L($"{firstOos.CountyName} 商路受阻停补", $"{firstOos.CountyName} restock halted"),
                 RestockKind.DepletedFunds => UiTextHelper.L($"{firstOos.LocationName} 掌柜资金不足", $"{firstOos.LocationName} shop out of funds"),
                 _ => string.Empty
@@ -1354,7 +1414,7 @@ public static class MaterialSourcingService
             .ThenBy(id =>
             {
                 ItemAcquisitionSnapshot acq = InspectAcquisition(world, content, id, ModConfig.Current.RevealUndiscoveredSources);
-                return acq.TotalShopStock > 0 ? 0 : (acq.HasAnyKnownSource ? 1 : 2);
+                return acq.TotalShopStock > 0 ? 0 : (acq.HasAnyKnownSource && GameCompat.Knows(world, content, id) ? 1 : 2);
             })
             .ThenBy(id => sortMode == "cheapest" ? (content.Items.Find(id)?.BaseValueStones ?? 999999) : 0)
             .First();
@@ -1454,6 +1514,12 @@ public static class MaterialSourcingService
                 var rNames = codex.Makers.Where(m => m.Kind == CodexMakerKind.Player).Select(m => UiTextHelper.T(m.Recipe.DisplayName)).Take(2);
                 list.Add(new OtherSourceEntry(ItemSourceKind.Holders, UiTextHelper.L("可自制", "Craftable"), string.Join(", ", rNames)));
             }
+        }
+        catch { }
+
+        try
+        {
+            if (TreasureBarge.OfferOf(world, content, itemId, revealAll) is { } boat) list.Insert(0, boat);
         }
         catch { }
 
@@ -1625,7 +1691,7 @@ public static class MaterialSourcingService
     private static string AreaOf(string locationId) =>
         CountyRef.AreaOf(locationId) ?? CountyRef.Of(locationId) ?? string.Empty;
 
-    private static string CountyOf(string locationId) =>
+    internal static string CountyOf(string locationId) =>
         CountyRef.Of(locationId) ?? string.Empty;
 
     private static string AreaName(IContentCatalog content, string areaId) =>

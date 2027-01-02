@@ -15,7 +15,7 @@ public sealed record MaterialUseSummary(
     string ItemId,
     IReadOnlyList<string> RecipeNames,
     IReadOnlyList<string> ForgeClasses,
-    IReadOnlyList<string> CaveUpgrades,
+    IReadOnlyList<(string Name, int Level)> CaveUpgrades,
     IReadOnlyList<int> EngravingTiers)
 {
     public int TotalUses => RecipeNames.Count + ForgeClasses.Count + CaveUpgrades.Count + EngravingTiers.Count;
@@ -178,11 +178,22 @@ public static class MaterialValuer
 {
     private static readonly ConcurrentDictionary<string, MaterialUseSummary> UseCache = new(StringComparer.Ordinal);
 
+    /// <summary>What else the material is good for, as the sourcing window lists it.</summary>
+    public static string UsesText(MaterialUseSummary uses)
+    {
+        string Names(IEnumerable<string> names) => string.Join(UiTextHelper.L("、", ", "), names);
+        var parts = new List<string>();
+        if (uses.RecipeNames.Count > 0) parts.Add(UiTextHelper.L("配方: ", "Recipes: ") + Names(uses.RecipeNames.Take(3).Select(UiTextHelper.T)));
+        if (uses.CaveUpgrades.Count > 0) parts.Add(UiTextHelper.L("洞府升级: ", "Upgrades: ") + Names(uses.CaveUpgrades.Take(2).Select(u => $"{UiTextHelper.T(u.Name)} Lv.{u.Level}")));
+        if (uses.EngravingTiers.Count > 0) parts.Add(UiTextHelper.L($"刻纹: {string.Join("/", uses.EngravingTiers)}品", $"Engrave: T{string.Join("/T", uses.EngravingTiers)}"));
+        return string.Join(" | ", parts);
+    }
+
     public static MaterialUseSummary UsesOf(IContentCatalog content, string itemId)
     {
         if (string.IsNullOrEmpty(itemId))
         {
-            return new MaterialUseSummary(string.Empty, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<int>());
+            return new MaterialUseSummary(string.Empty, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<(string, int)>(), Array.Empty<int>());
         }
 
         return UseCache.GetOrAdd(itemId, id =>
@@ -190,7 +201,7 @@ public static class MaterialValuer
             ItemDefinition? item = content.Items.Find(id);
             if (item == null)
             {
-                return new MaterialUseSummary(id, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<int>());
+                return new MaterialUseSummary(id, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<(string, int)>(), Array.Empty<int>());
             }
 
             var recipes = RecipeUses.Of(content, item)
@@ -220,7 +231,7 @@ public static class MaterialValuer
                 }
             }
 
-            var upgrades = new List<string>();
+            var upgrades = new List<(string Name, int Level)>();
             HomeUpgradeModel? hu = content.CraftModel.HomeUpgrade;
             if (hu != null)
             {
@@ -239,7 +250,7 @@ public static class MaterialValuer
                                 && item.Tool == null));
                         if (matches)
                         {
-                            upgrades.Add($"{block.DisplayName} Lv.{lvl + 2}");
+                            upgrades.Add((block.DisplayName, lvl + 2));
                         }
                     }
                 }
@@ -259,7 +270,7 @@ public static class MaterialValuer
                 id,
                 recipes,
                 forgeClasses.Distinct(StringComparer.Ordinal).ToList(),
-                upgrades.Distinct(StringComparer.Ordinal).ToList(),
+                upgrades.Distinct().ToList(),
                 engraveTiers);
         });
     }

@@ -16,6 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="CraftingOptimizerBench" />
     <Reference Include="Xgame"><HintPath>$(GameBin)Xgame.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Xgame.Application"><HintPath>$(GameBin)Xgame.Application.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Xgame.Domain"><HintPath>$(GameBin)Xgame.Domain.dll</HintPath><Private>false</Private></Reference>

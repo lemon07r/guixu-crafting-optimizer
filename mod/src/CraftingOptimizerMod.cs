@@ -23,8 +23,7 @@ public sealed class CraftingOptimizerMod
     private static HotkeyBinding _cachedMain = DefaultMainHotkey;
     private static string _cachedSourceSpec = string.Empty;
     private static HotkeyBinding _cachedSource = DefaultSourceHotkey;
-    private static bool _wasMainPressed;
-    private static bool _wasSourcePressed;
+    private static Key _takenKey;
     private static bool _swallowRightRelease;
 
     private static readonly AccessTools.FieldRef<GameBootstrap, ScreenRouter?>? BootstrapRouterRef =
@@ -43,10 +42,6 @@ public sealed class CraftingOptimizerMod
         _harmony = new Harmony("crafting.optimizer");
         GuixuModShared.OldGameNotice.Install(_harmony, modRoot);
         CraftingUiPatches.Apply(_harmony);
-
-        PatchUtil.TryPatch(_harmony,
-            AccessTools.Method(typeof(GameBootstrap), "_Process"),
-            typeof(CraftingOptimizerMod), postfix: nameof(OnBootstrapProcess));
 
         PatchUtil.TryPatch(_harmony,
             AccessTools.Method(typeof(RightClickBack), nameof(RightClickBack._Input), new[] { typeof(InputEvent) }),
@@ -130,84 +125,65 @@ public sealed class CraftingOptimizerMod
         return _cachedSource;
     }
 
-    private static bool IsChordPressed(HotkeyBinding hk, bool textFocused)
+    internal static bool Matches(HotkeyBinding hk, Key key, bool ctrl, bool shift, bool alt, bool textFocused) =>
+        key == hk.Key && ctrl == hk.Ctrl && shift == hk.Shift && alt == hk.Alt && (!textFocused || hk.Ctrl || hk.Alt);
+
+    internal enum SourceKeyAction { LeaveToGame, Open, Close, Ignore }
+
+    /// <summary>What the source key does. Anything but LeaveToGame must keep the press from the game, whose quick load is F9 too.</summary>
+    internal static SourceKeyAction DecideSourceKey(bool enabled, string? hoveredId, bool mayName, bool sourcingOpen, string? shownId)
     {
-        if (textFocused && !hk.Ctrl && !hk.Alt) return false;
-        bool ctrlOrMeta = Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.Meta);
-        bool shift = Input.IsKeyPressed(Key.Shift);
-        bool alt = Input.IsKeyPressed(Key.Alt);
-        return Input.IsKeyPressed(hk.Key)
-            && ctrlOrMeta == hk.Ctrl
-            && shift == hk.Shift
-            && alt == hk.Alt;
+        if (!enabled) return SourceKeyAction.LeaveToGame;
+        if (string.IsNullOrEmpty(hoveredId)) return sourcingOpen ? SourceKeyAction.Close : SourceKeyAction.LeaveToGame;
+        // The player aimed at an item, so a quick load would be a nasty surprise even when there is nothing to show.
+        if (!mayName) return SourceKeyAction.Ignore;
+        return sourcingOpen && string.Equals(shownId, hoveredId, StringComparison.Ordinal) ? SourceKeyAction.Close : SourceKeyAction.Open;
     }
 
-    private static void OnBootstrapProcess(GameBootstrap __instance, double delta)
+    /// <summary>
+    /// Runs inside the key event, before the game's shortcuts (SystemPage._UnhandledInput). True when the mod takes the press.
+    /// Without this hook the hotkeys do nothing, so they can never run together with a quick load.
+    /// </summary>
+    private static bool TakeHotkey(RightClickBack node, InputEventKey key)
     {
-        try
+        if (!key.Pressed) return false;
+        if (key.Echo) return key.Keycode == _takenKey;
+        _takenKey = Key.None;
+        if (node.GetParent() is not GameBootstrap host || BootstrapRouterRef?.Invoke(host) is not { } router) return false;
+        bool textFocused = node.GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit;
+        bool Is(HotkeyBinding hk, bool alt) => Matches(hk, key.Keycode, key.CtrlPressed || key.MetaPressed, key.ShiftPressed, alt, textFocused);
+
+        ScreenContext ctx = router.Context;
+        // The game's battle bench has its own F6 window.
+        if (Is(GetActiveMainHotkey(), key.AltPressed) && !(router.InBench && key.Keycode == Key.F6))
         {
-            Control? focused = __instance.GetViewport()?.GuiGetFocusOwner();
-            bool textFocused = focused is LineEdit or TextEdit;
-
-            HotkeyBinding mainHk = GetActiveMainHotkey();
-            bool mainPressed = IsChordPressed(mainHk, textFocused);
-            if (mainPressed && !_wasMainPressed)
-            {
-                ScreenContext? ctx = BootstrapRouterRef?.Invoke(__instance)?.Context;
-                OptimizerPanel.Toggle(__instance, ctx?.GetActiveWorld(), ctx?.Content);
-            }
-            _wasMainPressed = mainPressed;
-
-            if (ModConfig.Current.Enabled && ModConfig.Current.EnableHoveredItemSourceHotkey)
-            {
-                HotkeyBinding srcHk = GetActiveSourceHotkey();
-                bool srcPressed = IsChordPressed(srcHk, textFocused);
-                if (srcPressed && !_wasSourcePressed)
-                {
-                    string? itemId = CraftingUiPatches.GetHoveredItemId();
-                    if (string.IsNullOrEmpty(itemId))
-                    {
-                        if (SourcingModal.IsOpen)
-                        {
-                            SourcingModal.Hide();
-                        }
-                    }
-                    else if (SourcingModal.IsOpen && string.Equals(SourcingModal.ActiveSingleItemId, itemId, StringComparison.Ordinal))
-                    {
-                        SourcingModal.Hide();
-                    }
-                    else
-                    {
-                        ScreenContext? ctx = BootstrapRouterRef?.Invoke(__instance)?.Context;
-                        var world = ctx?.GetActiveWorld();
-                        if (world != null && ctx != null && ctx.Content.Items.Find(itemId) != null)
-                        {
-                            var sum = MaterialSourcingService.BuildSingleItemSummary(world, ctx.Content, itemId, 0, ModConfig.Current.SourcingSortMode);
-                            SourcingModal.Show(__instance, world, ctx.Content, sum, null,
-                                s => MaterialSourcingService.BuildSingleItemSummary(world, ctx.Content, itemId, 0, s));
-                        }
-                    }
-                }
-                _wasSourcePressed = srcPressed;
-            }
-            else
-            {
-                _wasSourcePressed = false;
-            }
+            Take(node, key);
+            OptimizerPanel.Toggle(host, ctx?.GetActiveWorld(), ctx?.Content);
+            return true;
         }
-        catch { }
+
+        // Players may have to hold Alt to see an item's tooltip, and the game's quick load ignores modifiers.
+        HotkeyBinding source = GetActiveSourceHotkey();
+        if (!Is(source, key.AltPressed && source.Alt)) return false;
+        var world = ctx?.GetActiveWorld();
+        string? itemId = world == null || ctx?.Content.Items.Find(CraftingUiPatches.HoveredItemId ?? "") == null ? null : CraftingUiPatches.HoveredItemId;
+        SourceKeyAction action = DecideSourceKey(ModConfig.Current.Enabled && ModConfig.Current.EnableHoveredItemSourceHotkey,
+            itemId, itemId != null && CraftingUiPatches.MayNameHovered(world!, ctx!.Content), SourcingModal.IsOpen, SourcingModal.ActiveSingleItemId);
+        if (action == SourceKeyAction.LeaveToGame) return false;
+        Take(node, key);
+        if (action == SourceKeyAction.Close) SourcingModal.Hide();
+        if (action == SourceKeyAction.Open)
+        {
+            SourcingModal.Show(host, world!, ctx!.Content, MaterialSourcingService.BuildSingleItemSummary(world!, ctx.Content, itemId!, 0, ModConfig.Current.SourcingSortMode, disclosed: true), null,
+                s => MaterialSourcingService.BuildSingleItemSummary(world!, ctx.Content, itemId!, 0, s, disclosed: true));
+        }
+        return true;
     }
 
-    internal static bool IsAnyModalOpen() =>
-        PlannerModal.IsOpen || PreviewModal.IsOpen || SourcingModal.IsOpen || OptimizerPanel.IsOpen;
-
-    internal static bool CloseTopmostModal()
+    private static void Take(Node node, InputEventKey key)
     {
-        if (PlannerModal.IsOpen) { PlannerModal.Hide(); return true; }
-        if (PreviewModal.IsOpen) { PreviewModal.Hide(); return true; }
-        if (SourcingModal.IsOpen) { SourcingModal.Hide(); return true; }
-        if (OptimizerPanel.IsOpen) { OptimizerPanel.Hide(); return true; }
-        return false;
+        _takenKey = key.Keycode;
+        node.GetViewport()?.SetInputAsHandled();
     }
 
     internal static void CloseAllModals()
@@ -221,24 +197,41 @@ public sealed class CraftingOptimizerMod
 
     private static bool BeforeRightClickBackInput(RightClickBack __instance, InputEvent __0)
     {
+        if (__0 is InputEventKey pressed)
+        {
+            try
+            {
+                if (TakeHotkey(__instance, pressed))
+                {
+                    __instance.GetViewport()?.SetInputAsHandled();
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                // Take ran before the work that failed, so the game still does not see the press.
+                Console.WriteLine("GUIXU_CRAFTING_OPT_HOTKEY_ERR: " + ex.Message);
+                return _takenKey != pressed.Keycode;
+            }
+        }
         if (_swallowRightRelease && __0 is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: false })
         {
             _swallowRightRelease = false;
             __instance.GetViewport()?.SetInputAsHandled();
             return false;
         }
-        if (!IsAnyModalOpen()) return true;
+        if (!ModalShell.AnyOpen) return true;
 
         if (__0 is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape })
         {
-            CloseTopmostModal();
+            ModalShell.HideTopmost();
             __instance.GetViewport()?.SetInputAsHandled();
             return false;
         }
         if (__0 is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true }
             && UiPreferences.Current.RightClickBack)
         {
-            CloseTopmostModal();
+            ModalShell.HideTopmost();
             _swallowRightRelease = true;
             __instance.GetViewport()?.SetInputAsHandled();
             return false;
