@@ -72,7 +72,7 @@ internal static class OptimizerPanel
                 CustomMinimumSize = new Vector2(104f, 44f)
             };
             UiType.Apply(mb, UiType.Tier.Caption);
-            if (cfg.Mode == m) InkSkin.Golden(mb); else InkSkin.VenueButton(mb);
+            if (cfg.Mode == m) GameCompat.Golden(mb); else InkSkin.VenueButton(mb);
             mb.Pressed += () => { cfg.Mode = m; Save(); Rebuild(host, world, content); };
             modeRow.AddChild(mb);
         }
@@ -94,7 +94,7 @@ internal static class OptimizerPanel
                 CustomMinimumSize = new Vector2(80f, 44f)
             };
             UiType.Apply(qb, UiType.Tier.Caption);
-            if (cfg.MinQualityTarget == qVal) InkSkin.Golden(qb); else InkSkin.VenueButton(qb);
+            if (cfg.MinQualityTarget == qVal) GameCompat.Golden(qb); else InkSkin.VenueButton(qb);
             qb.Pressed += () => { cfg.MinQualityTarget = qVal; Save(); Rebuild(host, world, content); };
             qtRow.AddChild(qb);
         }
@@ -114,7 +114,7 @@ internal static class OptimizerPanel
                     CustomMinimumSize = new Vector2(80f, 44f)
                 };
                 UiType.Apply(pb, UiType.Tier.Caption);
-                if (cfg.MinQualityChancePct == pct) InkSkin.Golden(pb); else InkSkin.VenueButton(pb);
+                if (cfg.MinQualityChancePct == pct) GameCompat.Golden(pb); else InkSkin.VenueButton(pb);
                 pb.Pressed += () => { cfg.MinQualityChancePct = pct; Save(); Rebuild(host, world, content); };
                 qpRow.AddChild(pb);
             }
@@ -216,7 +216,7 @@ internal static class OptimizerPanel
                     CustomMinimumSize = new Vector2(110f, 44f)
                 };
                 UiType.Apply(btn, UiType.Tier.Caption);
-                if (isProt) InkSkin.Golden(btn); else InkSkin.VenueButton(btn);
+                if (isProt) GameCompat.Golden(btn); else InkSkin.VenueButton(btn);
                 btn.Pressed += () => { cfg.ToggleProtected(def.Id); CraftingUiPatches.SettingsChanged(); Rebuild(host, world, content); };
                 r.AddChild(btn);
             }
@@ -246,7 +246,7 @@ internal static class OptimizerPanel
             CustomMinimumSize = new Vector2(100f, 44f)
         };
         UiType.Apply(btn, UiType.Tier.Caption);
-        if (on) InkSkin.Golden(btn); else InkSkin.VenueButton(btn);
+        if (on) GameCompat.Golden(btn); else InkSkin.VenueButton(btn);
         btn.Pressed += () =>
         {
             set(!get());

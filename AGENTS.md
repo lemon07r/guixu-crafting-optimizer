@@ -29,6 +29,7 @@ tools/verify.sh ../better-auto/mod ../clear-choices/mod   # and all three mods t
 
 - Benches run on the game's bundled .NET 10 (`$GAME_DIR/dotnet/dotnet`). System .NET 11 breaks Harmony 2.4.2.
 - Steam updates `data_Xgame_windows_x86_64/`. The Linux data folder can be several versions old, so never build against it.
+- Only the latest `bugbeta` branch is supported; older branches are best effort. `GameCompat.cs` wraps the game members they lack. `OldGameNotice.cs` is the same file in all three mods and reads `gameVersion` from `mod.json`, so set that to the tested version on each release. Running better-auto's `verify.sh` with this mod's folder checks every game member it uses.
 - `mod/config.json` is git-ignored but ships in the package. Keep it byte-identical to the last release; players edit that same file. `verify.sh` checks the hash.
 - The headless checks cannot see a UI hook that binds but finds no node to attach to. After UI changes or a game patch, run `../better-auto/tools/ui-smoke/run.sh zh <mod-dir>...` (then `en`) and look at the screenshots.
 - After a game patch, read `$GAME_DIR/modding/changes/`, run `verify.sh`, then fix whatever the loader check reports. A hook that binds can still be semantically wrong, so check the decompiled method too.

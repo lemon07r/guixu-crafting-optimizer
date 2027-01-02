@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.2.1 (game 2.2.4, `bugbeta` branch)
+
+- **Older game versions**: fixes calls that older versions do not have, which broke the `F6` panel, the optimizer buttons and the pill preview there. Checked against 1.1.2 game code; only the latest `bugbeta` branch is supported.
+- **Older game notice**: if your game is older than the mod is made for, the main menu says so and explains how to switch to the newest branch. It disappears once the game catches up.
+
 ## v2.2.0 (game 2.2.3, `bugbeta` branch)
 
 - **Buttons restored**: 2.2.3 changed the crafting rooms, so the optimizer strip was missing from the Forge, Talisman and Array rooms, and the Source button from Refining and Engraving. In Alchemy the strip crowded the game's own buttons and now sits in the room header.

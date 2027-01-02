@@ -41,6 +41,7 @@ public sealed class CraftingOptimizerMod
         _cachedSourceSpec = ModConfig.Current.SourceHotkey ?? "";
 
         _harmony = new Harmony("crafting.optimizer");
+        GuixuModShared.OldGameNotice.Install(_harmony, modRoot);
         CraftingUiPatches.Apply(_harmony);
 
         PatchUtil.TryPatch(_harmony,

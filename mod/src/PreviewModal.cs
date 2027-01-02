@@ -179,7 +179,7 @@ internal static class PreviewModal
                 oddsFlow.AddChild(lbl);
             }
 
-            if (rich.Score != null && baseReq.Recipe.CraftDiscipline == "炼丹" && !baseReq.Commissioned && !UiPreferences.SkipPillFire && !UiPreferences.SkipCraftShows)
+            if (rich.Score != null && baseReq.Recipe.CraftDiscipline == "炼丹" && !baseReq.Commissioned && !GameCompat.SkipPillFire && !UiPreferences.SkipCraftShows)
             {
                 ForgeModelDefinition forge = baseReq.Content.CraftModel.ForgeOf("炼丹") ?? baseReq.Content.CraftModel.ForgeRules;
                 string At(int points)

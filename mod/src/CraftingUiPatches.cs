@@ -1269,7 +1269,7 @@ internal static class CraftingUiPatches
 
     private static void StyleSmallButton(Button btn, bool golden)
     {
-        if (golden) InkSkin.Golden(btn); else InkSkin.VenueButton(btn);
+        if (golden) GameCompat.Golden(btn); else InkSkin.VenueButton(btn);
     }
 
     private static Button MakeSmallButton(string name, string text, Action onPressed, bool golden = false)
